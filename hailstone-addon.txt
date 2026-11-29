@@ -1,10 +1,12 @@
 hailstone-addon 1
 name stow
 kind script
-version 0.5.5
+version 0.5.6
 autoload 1
 min_client 0.7.1-beta
 author Fryguy
 description Compact Hailstone bags, bank, and Alt Finder.
 caps read,ui,actions,commands
-package any 40386 db132e1ee86492ef5b6523cbeb8339de0a1c4f5008b480b2207a1bf3d770403b stow-0.5.5.zip
+required_tlos none
+suggested_tlos none
+package any 40386 db132e1ee86492ef5b6523cbeb8339de0a1c4f5008b480b2207a1bf3d770403b stow-0.5.6.zip

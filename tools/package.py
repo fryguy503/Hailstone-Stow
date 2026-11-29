@@ -21,7 +21,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", type=Path, default=root.parent / "hailstone-client")
     parser.add_argument("--out", type=Path, default=root)
-    parser.add_argument("--version", default="0.5.5")
+    parser.add_argument("--version", default="0.5.6")
     args = parser.parse_args()
     packager = args.client / "tools" / "make_addon.py"
     if not packager.is_file():
@@ -38,6 +38,7 @@ def main():
                 "--name", "stow", "--version", args.version,
                 "--min-client", "0.7.1-beta", "--autoload",
                 "--caps", "read,ui,actions,commands", "--author", "Fryguy",
+                "--required-tlos", "none", "--suggested-tlos", "none",
                 "--description", "Compact Hailstone bags, bank, and Alt Finder.",
                 "--dir", str(staging), "--out", str(args.out),
             ],
