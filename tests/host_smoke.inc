@@ -179,6 +179,9 @@ TEST_CASE("Stow add-on: real host keeps native Inventory independent of Stow Bag
 
         frames();
         REQUIRE(api.replaces("InventoryWindow"));
+        // The Open All Bags key uses this replacement check even before any bag has opened.
+        CHECK(api.replaces("Bag1"));
+        CHECK(api.replaces("Pack1"));
         CHECK(run("return ui.GetSetting('" + old_preference + "')") == "1");
         api.toggle("InventoryWindow"); // The stock I key is routed through this toggle.
         frames();
@@ -198,6 +201,15 @@ TEST_CASE("Stow add-on: real host keeps native Inventory independent of Stow Bag
         auto* aggregated_bags = ImGui::FindWindowByName("Stow Bags###stow.allBags");
         REQUIRE(aggregated_bags != nullptr);
         CHECK(aggregated_bags->Active);
+        const bool slot_based = run("return tostring(hs.UI.windows.Shown('Pack2'))") == "true";
+        const bool bag_metadata = run("return tostring(hs.UI.inventory.Item(24).bagType ~= nil)") == "true";
+        const bool quest_metadata = run("return tostring(hs.UI.inventory.Item(25).questItem ~= nil)") == "true";
+        const bool can_place = run("return tostring(type(hs.UI.inventory.CanPlace) == 'function')") == "true";
+        const std::string satchel_id = slot_based ? "Pack2" : "Bag1";
+        const std::string toolbox_id = slot_based ? "Pack4" : "Bag2";
+        const auto satchel_title = std::string(bag_metadata ? "Tradeskill Satchel · Tradeskill only" : "Tradeskill Satchel") +
+                                   "###stow." + satchel_id;
+        const auto toolbox_title = "Crafting Toolbox###stow." + toolbox_id;
         const auto move_id = aggregated_bags->GetID("##stowDock.move");
         const auto stable_anchor = locate_item(*aggregated_bags, "##stowDock.move", 7.f, 36.f, true);
         REQUIRE(stable_anchor.has_value());
@@ -240,12 +252,13 @@ TEST_CASE("Stow add-on: real host keeps native Inventory independent of Stow Bag
         REQUIRE(click_item(*aggregated_bags, "##stowCoin.IW_Money0", 14.f, 36.f, true));
         CHECK(conn.cursor_coins()[net::kCoinPlatinum] == 0u);
         CHECK(conn.inventory_coin(0) == platinum);
+        CHECK(run("return tostring(S.view('inventory', 'grouped', 'is:quest').matched)") ==
+            (quest_metadata ? "1" : "0"));
+        CHECK(run("return tostring(S.view('inventory', 'bags', '').bags[1].item.bagType)") ==
+            (bag_metadata ? "58" : "nil"));
         REQUIRE(run(R"lua(
 assert(S.actions())
-local data = S.view("inventory", "grouped", "is:quest")
-assert(data.matched == 1)
 local rows = S.view("inventory", "bags", "")
-assert(rows.bags[1].item.bagType == 58)
 for _, group in ipairs(rows.groups) do
   for _, cell in ipairs(group.cells) do
     if cell.place == "i:24:0" then return S.click(cell, "left") and "picked" end
@@ -253,7 +266,7 @@ for _, group in ipairs(rows.groups) do
 end
 )lua") == "picked");
         CHECK(id_at(conn, net::kSlotCursor) == material.id);
-        CHECK(run("return tostring(hs.UI.inventory.CanPlace('i:24:31'))") == "true");
+        CHECK(run("return tostring(S.canPlace({empty=true, place='i:24:31'}))") == (can_place ? "true" : "nil"));
         REQUIRE(run("return tostring(S.click({empty=true, where='carried', slot=24, sub=31, place='i:24:31'}, 'left'))") ==
             "true");
         CHECK(id_at(conn, 24, 31) == material.id);
@@ -275,6 +288,7 @@ end
 
         auto new_quest = make_item(5300, "Etched Quest Seal", 30, 2);
         new_quest.quest_item = 1;
+        new_quest.item_type = 17; // Combinable, the fallback category without quest metadata.
         REQUIRE(id_at(conn, 30) == 0u);
         conn.receive_zone_packet_for_test(net::encode_item_packet(false, {net::kItemPacketCharInventory, new_quest}));
         frames();
@@ -295,7 +309,7 @@ for _, group in ipairs(S.view("inventory", "grouped").groups) do
     if cell.place == "i:30" then return group.id end
   end
 end
-)lua") == "quest");
+)lua") == (quest_metadata ? "quest" : "tradeskill"));
         CHECK_FALSE(conn.item_job().has_value());
         CHECK(conn.inventory().revision() == before_clear);
         CHECK(MockEqServer::count(rig.server.zone_log, net::Op::MoveItem) == moves_before_clear);
@@ -317,11 +331,9 @@ end
         CHECK(aggregated_bags->Pos.x + aggregated_bags->Size.x == doctest::Approx(ImGui::GetIO().DisplaySize.x));
         CHECK(aggregated_bags->Pos.y + aggregated_bags->Size.y == doctest::Approx(ImGui::GetIO().DisplaySize.y));
 
-        CHECK(run(R"lua(
-local name, _, combine, scope = hs.UI.inventory.BagInfo("Bag2")
-return tostring(name == "Crafting Toolbox" and combine and scope == "inventory")
-)lua") == "true");
-        const auto* separate_toolbox = ImGui::FindWindowByName("Crafting Toolbox###stow.Bag2");
+        CHECK(run("local name, _, combine, scope = hs.UI.inventory.BagInfo('" + toolbox_id + "') "
+                  "return tostring(name == 'Crafting Toolbox' and combine and scope == 'inventory')") == "true");
+        const auto* separate_toolbox = ImGui::FindWindowByName(toolbox_title.c_str());
         CHECK((separate_toolbox == nullptr || !separate_toolbox->Active));
         api.toggle("InventoryWindow");
         frames();
@@ -351,7 +363,7 @@ return tostring(name == "Crafting Toolbox" and combine and scope == "inventory")
         host.close_top_window = true; // The native Escape binding sets this for the UI pack.
         frames();
         CHECK_FALSE(aggregated_bags->Active);
-        CHECK(run("return tostring(hs.UI.windows.Shown('Bag1'))") == "false");
+        CHECK(run("return tostring(hs.UI.windows.Shown('" + satchel_id + "'))") == "false");
         CHECK_FALSE(has_line(rig.chat(), denial));
 
         api.open_all_bags();
@@ -360,13 +372,15 @@ return tostring(name == "Crafting Toolbox" and combine and scope == "inventory")
         REQUIRE(click_item(*aggregated_bags, "##stowDock.close", 7.f, 36.f, true));
         frames();
         CHECK_FALSE(aggregated_bags->Active);
-        CHECK(run("return tostring(hs.UI.windows.Shown('Bag1'))") == "false");
+        CHECK(run("return tostring(hs.UI.windows.Shown('" + satchel_id + "'))") == "false");
         CHECK_FALSE(has_line(rig.chat(), denial));
+        CHECK(api.replaces("Bag1"));
+        CHECK(api.replaces("Pack1"));
         api.close_all_bags(); // Reset the native toggle for the rest of this test.
 
         api.right_click_item(at(24));
         frames();
-        const auto* satchel_window = ImGui::FindWindowByName("Tradeskill Satchel · Tradeskill only###stow.Bag1");
+        const auto* satchel_window = ImGui::FindWindowByName(satchel_title.c_str());
         REQUIRE(satchel_window != nullptr);
         CHECK(satchel_window->Active);
         auto& io = ImGui::GetIO();
@@ -375,7 +389,7 @@ return tostring(name == "Crafting Toolbox" and combine and scope == "inventory")
         api.open_all_bags(); // The satchel was opened directly, so only the toolbox is new this frame.
         frames(1);
         CHECK(aggregated_bags->Active);
-        separate_toolbox = ImGui::FindWindowByName("Crafting Toolbox###stow.Bag2");
+        separate_toolbox = ImGui::FindWindowByName(toolbox_title.c_str());
         CHECK((separate_toolbox == nullptr || !separate_toolbox->Active));
         io.AddKeyEvent(ImGuiKey_B, false);
         io.AddKeyEvent(ImGuiMod_Shift, false);
@@ -389,7 +403,7 @@ return tostring(name == "Crafting Toolbox" and combine and scope == "inventory")
         api.right_click_item(at(26));
         io.AddKeyEvent(ImGuiMod_Ctrl, false);
         frames();
-        auto* toolbox_window = ImGui::FindWindowByName("Crafting Toolbox###stow.Bag2");
+        auto* toolbox_window = ImGui::FindWindowByName(toolbox_title.c_str());
         REQUIRE(toolbox_window != nullptr);
         CHECK(satchel_window->Active);
         CHECK(toolbox_window->Active);
@@ -413,6 +427,20 @@ return tostring(name == "Crafting Toolbox" and combine and scope == "inventory")
         REQUIRE(bank_window != nullptr);
         CHECK(bank_window->Size.y < 420.f);
         CHECK(run("local v=S.view('shared', 'bags', ''); return tostring(v.live and v.bags[1].place=='s:0')") == "true");
+        const auto personal_title = slot_based ? "Bank Bag###stow.BankPack1" : "Bank Bag###stow.Bag1";
+        const auto shared_title = slot_based ? "Shared Bag###stow.SharedBankPack1" : "Shared Bag###stow.Bag2";
+        api.toggle_all_bank_bags();
+        frames();
+        const auto* personal_popup = ImGui::FindWindowByName(personal_title);
+        const auto* shared_popup = ImGui::FindWindowByName(shared_title);
+        REQUIRE(personal_popup != nullptr);
+        REQUIRE(shared_popup != nullptr);
+        CHECK(personal_popup->Active);
+        CHECK(shared_popup->Active);
+        api.toggle_all_bank_bags();
+        frames();
+        CHECK_FALSE(personal_popup->Active);
+        CHECK_FALSE(shared_popup->Active);
         auto free_counts = [&](const char* expected) {
             CHECK(run("return S.view('bank', 'bags').free .. ':' .. S.view('shared', 'bags').free") == std::string(expected));
         };
@@ -428,7 +456,7 @@ return tostring(name == "Crafting Toolbox" and combine and scope == "inventory")
         free_counts("0:1");
         conn.click_slot(at(28), false, false);
         REQUIRE(id_at(conn, net::kSlotCursor) == transfer.id);
-        REQUIRE(run("return tostring(hs.UI.inventory.CanPlace('s:1'))") == "true");
+        CHECK(run("return tostring(S.canPlace({empty=true, place='s:1'}))") == (can_place ? "true" : "nil"));
         REQUIRE(bank_counter("##stowDock.empty.bank"));
         CHECK(id_at(conn, net::kSlotCursor) == transfer.id);
         CHECK(bank_item_id(net::kInvSharedBank, 1) == 0u);
@@ -590,15 +618,18 @@ TEST_CASE("Stow add-on: the carried free-slot control fills stacks before using 
     auto* window = ImGui::FindWindowByName("Stow Bags###stow.allBags");
     REQUIRE(window != nullptr);
     REQUIRE(window->Active);
-    const auto id = window->GetID(compact_tile ? "##stowSlot.empty.inventory" : "##stowDock.empty.inventory");
-    for (float y = compact_tile ? window->Size.y - 5.f : 53.f;
-         y >= 3.f && imgui->HoveredId != id; y -= 5.f) {
-        for (float x = 8.f; x < window->Size.x && imgui->HoveredId != id; x += 7.f) {
-            io.AddMousePosEvent(window->Pos.x + x, window->Pos.y + window->Size.y - y);
+    const char* target = compact_tile ? "##stowSlot.empty.inventory" : "##stowDock.empty.inventory";
+    auto over_target = [&] {
+        auto* hovered = imgui->HoveredWindow;
+        return hovered && hovered->RootWindow == window && imgui->HoveredId == hovered->GetID(target);
+    };
+    for (float y = window->Size.y - 5.f; y >= 3.f && !over_target(); y -= 5.f) {
+        for (float x = 8.f; x < window->Size.x && !over_target(); x += 7.f) {
+            io.AddMousePosEvent(window->Pos.x + x, window->Pos.y + y);
             render();
         }
     }
-    REQUIRE(imgui->HoveredId == id);
+    REQUIRE(over_target());
     io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
     render();
     io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);

@@ -45,6 +45,8 @@ Auto-sell and Tidy after loot are opt-in. Auto-sell uses items you explicitly ma
 
 Stow’s core views and item actions require Hailstone 0.7.1-beta or later. Automatic Quest Items grouping, special bag labels, and pre-drop compatibility checks require a client exposing `questItem`, `bagType`, `bagSize`, and `inventory.CanPlace`. With older clients, you can still assign quest items manually and select real empty slots. The native game rules apply to every placement.
 
+Stow supports both the older `Bag1`–`Bag36` windows and newer slot-based windows for carried, personal-bank, and shared-bank bags.
+
 ## Build and test
 
 With a Hailstone client checkout beside this repository, run `python tools/package.py` to regenerate the manifest and platform-independent ZIP. To stage elsewhere, pass `--out dist`. With Lua 5.4, run `lua tests/test_model.lua`, `lua tests/test_cards.lua`, `lua tests/test_dock.lua`, and `lua tests/test_alt_finder.lua` from the repository root.

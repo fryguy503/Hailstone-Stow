@@ -22,7 +22,9 @@ local combinedOptions = {
 }
 
 local bagWindows = {}
-for n = 1, 36 do bagWindows[n] = "Bag" .. n end
+for _, family in ipairs({ { "Pack", 10 }, { "BankPack", 24 }, { "SharedBankPack", 2 }, { "Bag", 36 } }) do
+  for n = 1, family[2] do bagWindows[#bagWindows + 1] = family[1] .. n end
+end
 local previouslyOpen, openedTogether = {}, {}
 
 local function identify(window)
@@ -43,7 +45,7 @@ local function closeBag(bag)
 end
 
 local function closeInventoryBags(carried)
-  -- Closing a bag shifts the BagN identifiers of the ones after it.
+  -- Close in reverse order because the legacy BagN identifiers shift as bags close.
   for n = #carried, 1, -1 do
     local bag = carried[n]
     if bag.slot >= API.inventory.FirstBagSlot and bag.slot <= API.inventory.LastBagSlot then closeBag(bag) end
@@ -97,10 +99,13 @@ ui.window("Bags", function()
     if inGame then return ui.base_window() end
     return
   end
-  local opened, carried, newBags, current = {}, {}, {}, {}
+  local opened, carried, newBags, current, seen = {}, {}, {}, {}, {}
+  -- Shown also claims closed windows, so the client routes bag hotkeys to this view.
   for _, name in ipairs(bagWindows) do
     local bag = identify(name)
-    if bag then
+    local place = bag and (bag.scope .. ":" .. bag.slot)
+    if bag and not seen[place] then
+      seen[place] = true
       opened[#opened + 1] = bag
       if bag.scope == "inventory" then
         carried[#carried + 1] = bag
@@ -113,7 +118,7 @@ ui.window("Bags", function()
     if current[slot] ~= name then openedTogether[slot] = nil end
   end
   -- Open All creates its windows together. The default chord also identifies the burst when only one bag opens.
-  -- Keep the marks by physical slot: native BagN identifiers shift when a window closes.
+  -- Keep the marks by physical slot, including on clients that reuse BagN identifiers.
   if #newBags > 1 or (#newBags == 1 and ui.GetIO().shift and ui.IsKeyPressed(ui.Key.B)) then
     for _, bag in ipairs(newBags) do openedTogether[bag.slot] = bag.name end
   end
