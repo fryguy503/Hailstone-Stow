@@ -7,31 +7,41 @@ local Inventory = API.inventory
 local Windows = API.windows
 local M = {}
 local prefs, snapshot, views = nil, nil, {}
+local serverIdentity
 local characterFrame, identityTime, permissionTime, actionPermission = -1, -math.huge, -math.huge, false
 local cursorFrame, cursorItem = -1, nil
 local message, messageUntil = nil, 0
 local merchantHandled, wasLooting = false, false
+local noPlaces = {}
+local emptyView = {groups = {}, bags = {}, free = 0, capacity = 0, total = 0, matched = 0}
 local presetNames, builtinNames = {}, {}
 for _, preset in ipairs(Rules.presets) do presetNames[preset.id] = preset end
 for _, category in ipairs(Rules.categories) do builtinNames[category[1]] = category[2] end
 
 local function invalidate()
-  views = {}
+  for scope in pairs(views) do views[scope] = nil end
 end
 
 local function resetSession()
-  snapshot, views = nil, {}
+  snapshot = nil
+  invalidate()
   merchantHandled, wasLooting = false, false
   permissionTime = -math.huge
   cursorFrame, cursorItem = -1, nil
   message, messageUntil = nil, 0
 end
 
+function M.endSession()
+  if prefs then resetSession() end
+  prefs = nil
+  characterFrame = -1
+end
+
 local function current()
   local frame = ui.GetFrameCount()
   if frame == characterFrame then return prefs end
   characterFrame = frame
-  local character = API.session.InGame() and API.character.Name()
+  local character = API.character.Name() -- nil unless the client has a loaded player
   if not character or character == "" then
     if prefs then resetSession() end
     prefs = nil
@@ -40,22 +50,29 @@ local function current()
   local now = ui.GetTime()
   if prefs and prefs.character == character and now >= identityTime and now - identityTime < 1 then return prefs end
 
-  local owner = API.plugins.Get("stow")
-  local server = owner and owner.server_identity()
+  if not serverIdentity then
+    local owner = API.plugins.Get("stow")
+    serverIdentity = owner and owner.server_identity
+  end
+  local server = serverIdentity and serverIdentity()
   if not server then
     if prefs then resetSession() end
     prefs = nil
     return nil
   end
-  local path = "stow." .. Rules.encode(server .. "|" .. character:lower()) .. "."
   identityTime = now
-  if prefs and prefs.path == path then return prefs end
+  local characterKey = prefs and prefs.character == character and prefs.characterKey or character:lower()
+  if prefs and prefs.server == server and prefs.characterKey == characterKey then
+    prefs.character = character
+    return prefs
+  end
   resetSession()
+  local path = "stow." .. Rules.encode(server .. "|" .. characterKey) .. "."
   local function map(name, keyConvert, valueConvert)
     return Rules.unpackMap(ui.GetSetting(path .. name), keyConvert or Rules.identity, valueConvert or Rules.identity)
   end
   prefs = {
-    character = character, path = path, config = {},
+    character = character, characterKey = characterKey, server = server, path = path, config = {},
     assignments = map("assignments", tonumber), custom = map("categories"), disabled = map("disabled"),
     order = map("order", Rules.identity, tonumber), junk = map("junk", tonumber),
     baseline = map("baseline", tonumber, tonumber), locks = map("locks"), filters = map("bagFilters"),
@@ -69,7 +86,11 @@ end
 
 local function save(name, values)
   local p = current()
-  if p then ui.SetSetting(p.path .. name, Rules.packMap(values)) end
+  if p then
+    ui.SetSetting(p.path .. name, Rules.packMap(values))
+    if name == "presets" then p.presets = nil end
+    if name == "categories" or name == "order" or name == "disabled" then p.categories = nil end
+  end
   invalidate()
 end
 
@@ -98,7 +119,8 @@ function M.set(key, value)
 end
 
 function M.active()
-  return current() ~= nil and M.get("enabled")
+  local p = current()
+  return p ~= nil and p.config.enabled
 end
 
 function M.actions()
@@ -106,7 +128,7 @@ function M.actions()
   local now = ui.GetTime()
   if now < permissionTime or now - permissionTime >= 1 then
     -- An empty dry-run has no effects. A blocked binding returns nil instead of a count.
-    actionPermission = type(Inventory.BulkItems("sell", {}, true)) == "number"
+    actionPermission = type(Inventory.BulkItems("sell", noPlaces, true)) == "number"
     permissionTime = now
   end
   return actionPermission
@@ -114,7 +136,8 @@ end
 
 function M.presets()
   local p = current()
-  if not p then return Rules.presets end
+  if not p or not next(p.customPresets) then return Rules.presets end
+  if p.presets then return p.presets end
   local custom = {}
   for id, packed in pairs(p.customPresets) do
     local options = Rules.unpackMap(packed, Rules.identity, Rules.identity)
@@ -126,6 +149,7 @@ function M.presets()
   table.sort(custom, function(a, b) return a.id < b.id end)
   local list = {table.unpack(Rules.presets)}
   for _, entry in ipairs(custom) do list[#list + 1] = entry end
+  p.presets = list
   return list
 end
 
@@ -187,6 +211,7 @@ end
 
 function M.categories()
   local p = current()
+  if p and p.categories then return p.categories end
   local out = {}
   for i, category in ipairs(Rules.categories) do
     local id = category[1]
@@ -204,6 +229,7 @@ function M.categories()
     if a.priority ~= b.priority then return a.priority < b.priority end
     return a.id < b.id
   end)
+  if p then p.categories = out end
   return out
 end
 
@@ -287,8 +313,8 @@ function M.moveCategory(id, delta)
     if category.id == id then
       local j = i + delta
       if j < 1 or j >= #list then return false end
-      list[i], list[j] = list[j], list[i]
       for n, entry in ipairs(list) do p.order[entry.id] = n end
+      p.order[id], p.order[list[j].id] = j, i
       save("order", p.order)
       return true
     end
@@ -334,8 +360,8 @@ local function cursor()
   return cursorItem
 end
 
-local function inventorySnapshot()
-  if not current() then return nil end
+local function inventorySnapshot(p)
+  if not p then return nil end
   local inv, keep = Inventory.ItemsRevision()
   local live = Inventory.BankSeen() == true
   local open = bankOpen()
@@ -345,6 +371,8 @@ local function inventorySnapshot()
 
   local rows = Inventory.AllItems() or {}
   local places, counts, petBags = {}, {}, {}
+  local free, capacity = Inventory.InventorySpace()
+  local generalSlots = capacity
   for _, row in ipairs(rows) do
     row.sub = row.sub or -1
     places[row.place] = row
@@ -354,16 +382,13 @@ local function inventorySnapshot()
     if row.sub < 0 and (row.where == "carried" or row.where == "bank" or row.where == "shared") then
       petBags[row.place] = Rules.petGear(row.item)
     end
+    local bagSlots = row.item.bagSlots or 0
+    if row.where == "carried" and row.sub < 0 and bagSlots > 0 then
+      generalSlots = generalSlots - bagSlots + 1
+    end
   end
   local held = cursor()
   if held then counts[held.id] = (counts[held.id] or 0) + Rules.count({item = held}) end
-  local free, capacity = Inventory.InventorySpace()
-  local generalSlots = capacity
-  for _, row in ipairs(rows) do
-    if row.where == "carried" and row.sub < 0 and (row.item.bagSlots or 0) > 0 then
-      generalSlots = generalSlots - row.item.bagSlots + 1
-    end
-  end
   snapshot = {rows = rows, places = places, counts = counts, petBags = petBags, inv = inv, keep = keep, live = live,
     open = open, big = open and Windows.Shown("BigBankWnd") == true,
     carriedFree = free, carriedCapacity = capacity,
@@ -373,7 +398,8 @@ local function inventorySnapshot()
 end
 
 function M.resetNew()
-  local p, data = current(), inventorySnapshot()
+  local p = current()
+  local data = inventorySnapshot(p)
   if not p or not data then return false end
   p.baseline = data.counts
   save("baseline", p.baseline)
@@ -398,7 +424,7 @@ function M.category(cell)
   if p and cell.item then return classify(cell, M.categories(), p) end
 end
 
-local function cellAt(data, where, slot, sub, bag, petGear)
+local function cellAt(data, p, where, slot, sub, bag, petGear)
   local row = data.places[Rules.place(where, slot, sub)]
   local cell = Rules.makeCell(where, slot, sub, row and row.item, bag or row and row.bag,
     where ~= "carried" and (not data.live or not data.open or row and row.stale == true))
@@ -406,8 +432,8 @@ local function cellAt(data, where, slot, sub, bag, petGear)
   cell.petGear = petGear
   if row then
     cell.nameKey = (row.item.name or ""):lower()
-    cell.new = where == "carried" and M.get("newItems")
-      and (data.counts[row.item.id] or 0) > (prefs.baseline[row.item.id] or 0)
+    cell.new = where == "carried" and p.config.newItems
+      and (data.counts[row.item.id] or 0) > (p.baseline[row.item.id] or 0)
   end
   return cell
 end
@@ -426,14 +452,20 @@ local function scopeSpec(scope, data)
 end
 
 function M.view(scope, mode, search)
-  local p, data = current(), inventorySnapshot()
-  if not p or not data then return {groups = {}, bags = {}, free = 0, capacity = 0, total = 0, matched = 0} end
+  local p = current()
+  local data = inventorySnapshot(p)
+  if not p or not data then return emptyView end
   local key = scope == "inventory" and "inventoryMode" or "bankMode"
-  mode = Rules.setting(key, mode or p.config[key])
-  if key == "bankMode" and not p.config.bankFiltering and mode == "grouped" then mode = "combined" end
-  search = (search or ""):lower()
+  local requestedMode, requestedSearch = mode or p.config[key], search or ""
   local cache = views[scope]
-  if cache and cache.mode == mode and cache.search == search then return cache end
+  if cache and cache.requestedMode == requestedMode and cache.requestedSearch == requestedSearch then return cache end
+  mode = Rules.setting(key, requestedMode)
+  if key == "bankMode" and not p.config.bankFiltering and mode == "grouped" then mode = "combined" end
+  search = requestedSearch:lower()
+  if cache and cache.mode == mode and cache.search == search then
+    cache.requestedMode, cache.requestedSearch = requestedMode, requestedSearch
+    return cache
+  end
 
   local categories = M.categories()
   local terms = Rules.searchTerms(search)
@@ -450,7 +482,8 @@ function M.view(scope, mode, search)
   physical[1] = loose
   local empty = {id = "empty", label = "Free Slots", cells = {}}
   local result = {groups = {}, bags = {}, free = 0, capacity = 0, matched = 0, total = 0,
-    mode = mode, search = search, live = scope == "inventory" or data.live and data.open}
+    mode = mode, search = search, requestedMode = requestedMode, requestedSearch = requestedSearch,
+    live = scope == "inventory" or data.live and data.open}
 
   local function add(cell, bagGroup)
     result.capacity = result.capacity + 1
@@ -471,7 +504,7 @@ function M.view(scope, mode, search)
 
   local where, first, last, live = scopeSpec(scope, data)
   for slot = first, last do
-    local top = cellAt(data, where, slot, -1)
+    local top = cellAt(data, p, where, slot, -1)
     local count = top.item and top.item.bagSlots or 0
     if count > 0 then
       result.bags[#result.bags + 1] = top
@@ -485,7 +518,7 @@ function M.view(scope, mode, search)
         petGroups[#petGroups + 1] = petGroup
       end
       for sub = 0, count - 1 do
-        local cell = cellAt(data, where, slot, sub, label, petGear)
+        local cell = cellAt(data, p, where, slot, sub, label, petGear)
         if live or cell.item then add(cell, group) end
       end
     elseif live or top.item then
@@ -526,9 +559,11 @@ function M.click(cell, button, outside)
   return Inventory.BankSlotClick(cell.slot, cell.sub, button, cell.where == "shared") == true
 end
 
-function M.canPlace(cell)
+function M.canPlace(cell, hasCursor)
   if cell.stale then return false end
-  if not cell.empty or not Inventory.CanPlace or not cursor() then return nil end
+  if not cell.empty or not Inventory.CanPlace then return nil end
+  if hasCursor == nil then hasCursor = cursor() ~= nil end
+  if not hasCursor then return nil end
   return Inventory.CanPlace(cell.place)
 end
 
@@ -537,19 +572,29 @@ local function hasStackRoom(held, item)
     and not (held.sellable and item.attuned)
 end
 
-function M.stackTargets(held, pin)
+local function matchingStacks(held, pin, firstOnly)
   if not held.stackable or Windows.Shown("MerchantWnd") then return nil end
-  local data = inventorySnapshot()
+  local data = inventorySnapshot(current())
   if not data then return nil end
-  local stacks = {}
+  local stacks
   local prefix = pin and (pin .. ":")
   for _, row in ipairs(data.rows) do
     if row.where == "carried" and row.slot <= data.lastGeneralSlot and hasStackRoom(held, row.item)
-        and (not prefix or row.place:sub(1, #prefix) == prefix) then
+        and (not prefix or row.place:find(prefix, 1, true) == 1) then
+      if firstOnly then return true end
+      stacks = stacks or {}
       stacks[#stacks + 1] = row
     end
   end
-  return #stacks > 0 and stacks or nil
+  return stacks
+end
+
+function M.stackTargets(held, pin)
+  return matchingStacks(held, pin, false)
+end
+
+function M.hasStackTarget(held, pin)
+  return matchingStacks(held, pin, true) == true
 end
 
 -- Return the original cursor remainder, or nil when the drop should stop.
@@ -623,7 +668,7 @@ function M.run(scope, mode, bagWindow)
   local p = current()
   if not p or not M.actions() then M.info("Item actions are unavailable."); return false end
   if scope == "shared" then M.info("Move shared bank items through their slots."); return false end
-  local data = inventorySnapshot()
+  local data = inventorySnapshot(p)
   local lockedPlaces = {}
   local function lock(place)
     lockedPlaces[place] = true
@@ -662,7 +707,7 @@ function M.organize()
 end
 
 function M.sell()
-  local data = inventorySnapshot()
+  local data = inventorySnapshot(current())
   if not data or not M.actions() then M.info("Item actions are unavailable."); return false end
   local places = {}
   for _, row in ipairs(data.rows) do
@@ -678,10 +723,9 @@ function M.sell()
 end
 
 function M.pulse()
-  if not M.active() then return end
-  local autoSell = M.get("autoSell")
-  local tidy = M.get("tidyAfterLoot")
-  if autoSell then
+  local p = current()
+  if not p or not p.config.enabled then return end
+  if p.config.autoSell then
     if not Windows.Shown("MerchantWnd") then
       merchantHandled = false
     elseif not merchantHandled and not Inventory.ItemJob() and M.actions() then
@@ -691,7 +735,7 @@ function M.pulse()
   else
     merchantHandled = false
   end
-  if tidy then
+  if p.config.tidyAfterLoot then
     local looting = Windows.Shown("LootWnd") == true
     if wasLooting and not looting and not Inventory.ItemJob() and M.actions() then M.run("inventory", "tidy") end
     wasLooting = looting

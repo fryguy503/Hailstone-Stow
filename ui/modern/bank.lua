@@ -26,8 +26,11 @@ local function register(name, screen, prefix)
     API.windows.ClickChild(screen, "DoneButton", "left")
   end
   ui.window(name, function()
-    if not API.session.InGame() then return end
-    if not V.active("replaceBank") then return ui.base_window() end
+    if not API.session.InGame() then return V.closeCompact("bank", screen) end
+    if not V.active("replaceBank") then
+      V.closeCompact("bank", screen)
+      return ui.base_window()
+    end
     V.compact(screen, "Stow Bank", "bank", "bank", options, close)
   end)
 end

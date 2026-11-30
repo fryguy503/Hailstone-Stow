@@ -14,6 +14,10 @@ local TITLE = "Alt Finder###stow.alt-finder"
 local AREAS = {
   { "all", "Bags & personal bank" }, { "carried", "Bags only" }, { "bank", "Personal bank only" },
 }
+local NO_ROWS = {}
+local CLOSE_TIP = { tooltip = "Close Alt Finder" }
+local CLEAR_TIP = { tooltip = "Clear search" }
+local REFRESH_INTERVAL = 0.25
 local SESSION_LABEL = { ["local"] = "This client", boxed = "Boxed client", offline = "Offline" }
 local FONT_CAPTION, FONT_BODY, FONT_TITLE = 3, 5, 6
 local WIDTH, HEIGHT = 744, 500
@@ -71,11 +75,16 @@ local function slotLabel(item)
   return position, position
 end
 
-local function searchTerm(query)
-  return (query or ""):match("^%s*(.-)%s*$"):lower()
+local function searchTerm(state)
+  local query = state.query or ""
+  if query ~= state.normalizedSource then
+    state.normalizedSource = query
+    state.normalizedQuery = query:match("^%s*(.-)%s*$"):lower()
+  end
+  return state.normalizedQuery
 end
 
-local function inventoryView(query)
+local function inventoryView(query, previous)
   local inventory = API.inventory
   local search = inventory.AltFinder
   if type(search) == "function" then
@@ -85,43 +94,57 @@ local function inventoryView(query)
 
   local name = API.character.Name()
   if not name or name == "" then return nil end
+  -- Stack counts can change between polls without an inventory revision.
   local rows = inventory.AllItems()
   if not rows then return nil end
   local bankLive, bankAge = inventory.BankSeen()
-  local character = { name = name, session = "local", bankSeen = bankLive == true or bankAge ~= nil }
+  local character = previous and previous.localOnly and previous.characters[1]
+  local priorItems = character and character.name == name and previous.items or nil
+  local bankSeen = bankLive == true or bankAge ~= nil
   local items = {}
+  local unchanged = priorItems ~= nil
   for _, row in ipairs(rows) do
     if row.where == "carried" or row.where == "bank" then
       local bank = row.where == "bank"
-      if bank then character.bankSeen = true end
-      items[#items + 1] = {
-        name = row.item.name, icon = row.item.icon, count = Rules.count(row),
-        character = name, where = row.where, slot = row.slot, sub = row.sub, bag = row.bag,
-        live = not row.stale and (not bank or bankLive == true), age = bank and bankAge or nil,
-      }
+      if bank then bankSeen = true end
+      local index = #items + 1
+      local prior = priorItems and priorItems[index]
+      local count, live, age = Rules.count(row), not row.stale and (not bank or bankLive == true), bank and bankAge or nil
+      if prior and prior.name == row.item.name and prior.icon == row.item.icon and prior.count == count
+        and prior.where == row.where and prior.slot == row.slot and prior.sub == row.sub and prior.bag == row.bag
+        and prior.live == live and prior.age == age then
+        items[index] = prior
+      else
+        items[index] = {
+          name = row.item.name, icon = row.item.icon, count = count, live = live, age = age,
+          character = name, where = row.where, slot = row.slot, sub = row.sub, bag = row.bag,
+        }
+        unchanged = false
+      end
     end
   end
-  return { localOnly = true, characters = { character }, items = items }
+  if unchanged and #items == #priorItems and character.bankSeen == bankSeen then return previous end
+  return { localOnly = true, characters = { { name = name, session = "local", bankSeen = bankSeen } }, items = items }
 end
 
 local function resultRows(view, state)
-  local query = searchTerm(state.query)
+  local query = searchTerm(state)
   local previous = state.result
   if previous and previous.view == view and previous.query == query and previous.area == state.area
       and previous.character == state.character then return previous end
 
   local result = { view = view, query = query, area = state.area, character = state.character,
-    sessions = {}, items = {}, live = 0, cached = 0, online = 0 }
-  for _, character in ipairs(view and view.characters or {}) do
+    sessions = {}, items = {}, labels = {}, live = 0, cached = 0, online = 0 }
+  for _, character in ipairs(view and view.characters or NO_ROWS) do
     result.sessions[character.name] = character
     if character.session ~= "offline" then result.online = result.online + 1 end
   end
 
   local title, multiple
-  for _, item in ipairs(view and view.items or {}) do
+  for _, item in ipairs(view and view.items or NO_ROWS) do
     if (not state.character or state.character == item.character)
         and (not state.area or state.area == "all" or state.area == item.where)
-        and item.name:lower():find(query, 1, true) then
+        and (query == "" or item.name:lower():find(query, 1, true)) then
       result.items[#result.items + 1] = item
       if title and item.name ~= title then multiple = true end
       title = item.name
@@ -129,6 +152,10 @@ local function resultRows(view, state)
     end
   end
   if not multiple then result.title = title end
+  local slots = #result.items
+  result.slotText = slots .. (slots == 1 and " slot" or " slots")
+  result.liveText, result.cachedText = result.live .. " live", result.cached .. " last seen"
+  result.onlineText = result.online .. " online"
   state.result = result
   return result
 end
@@ -154,7 +181,7 @@ local function header(view, state, x, y, w, s, maxW, maxH)
   else
     state.drag = nil
   end
-  if T.Button("##alt-finder-close", closeX, y + 10 * s, x + w - 9 * s, y + 32 * s, s, "×", { tooltip = "Close Alt Finder" }) then
+  if T.Button("##alt-finder-close", closeX, y + 10 * s, x + w - 9 * s, y + 32 * s, s, "×", CLOSE_TIP) then
     state.open = false
   end
 
@@ -178,11 +205,11 @@ local function header(view, state, x, y, w, s, maxW, maxH)
   return h
 end
 
-local function combobox(id, value, options, width)
+local function combobox(id, value, options, width, s)
   local label = options[1][2]
   for _, entry in ipairs(options) do if value == entry[1] then label = entry[2]; break end end
   ui.SetNextItemWidth(width)
-  if ui.BeginCombo(id, T.Fit(label, math.max(1, width - 30 * (ui.GetIO().uiScale or 1)), FONT_BODY)) then
+  if ui.BeginCombo(id, T.Fit(label, math.max(1, width - 30 * s), FONT_BODY)) then
     for _, entry in ipairs(options) do
       if ui.Selectable(entry[2] .. "##" .. tostring(entry[1]), entry[1] == value) then value = entry[1] end
     end
@@ -207,23 +234,27 @@ local function toolbar(view, state, x, y, w, s, sidebar)
   ui.SetNextItemWidth(math.max(1, inputW - 25 * s - clearW))
   state.query = ui.InputTextWithHint("##alt-finder-query", "Search item names…", state.query or "", 120)
   if clearW > 0 and T.Button("##alt-finder-clear", x + p + inputW - clearW + 2 * s, fy,
-      x + p + inputW, fy + 27 * s, s, "×", { tooltip = "Clear search" }) then
+      x + p + inputW, fy + 27 * s, s, "×", CLEAR_TIP) then
     state.query, state.focus = "", true
   end
 
   local filterX = split and x + p or x + w - p - areaW
   local filterY = split and (y + h) or fy
   ui.SetCursorScreenPos(filterX, filterY)
-  state.area = combobox("##alt-finder-place", state.area or "all", AREAS, areaW)
+  state.area = combobox("##alt-finder-place", state.area or "all", AREAS, areaW, s)
   if split then h = h + 37 * s end
 
   if not sidebar and not (view and view.localOnly) then
-    local options = { { false, "All characters" } }
-    for _, character in ipairs(view and view.characters or {}) do
-      options[#options + 1] = { character.name, character.name .. " · " .. SESSION_LABEL[character.session] }
+    local options = state.characterOptions
+    if not options or state.characterOptionsView ~= view then
+      options = { { false, "All characters" } }
+      for _, character in ipairs(view and view.characters or NO_ROWS) do
+        options[#options + 1] = { character.name, character.name .. " · " .. SESSION_LABEL[character.session] }
+      end
+      state.characterOptions, state.characterOptionsView = options, view
     end
     ui.SetCursorScreenPos(x + p, y + h - (split and 0 or 1) * s)
-    state.character = combobox("##alt-finder-character", state.character or false, options, w - 2 * p) or nil
+    state.character = combobox("##alt-finder-character", state.character or false, options, w - 2 * p, s) or nil
     h = h + 37 * s
   end
   rule(x, y + h, x + w, y + h)
@@ -263,14 +294,14 @@ local function roster(view, result, state, x, y, w, h, s)
   panel(x, y, w, h, C.popup, 1)
   rule(x + w, y, x + w, y + h)
   T.Text(x + 11 * s, y + 11 * s, "Characters", C.text, FONT_CAPTION)
-  T.Text(x + w - 10 * s, y + 11 * s, result.online .. " online", liveColor(), FONT_CAPTION, "right")
+  T.Text(x + w - 10 * s, y + 11 * s, result.onlineText, liveColor(), FONT_CAPTION, "right")
   local top = 34 * s
   ui.SetCursorScreenPos(x + 6 * s, y + top)
   if ui.BeginChild("##alt-finder-roster", w - 12 * s, math.max(1, h - top - 4 * s), false) then
     local cx, cy = ui.GetCursorScreenPos()
     local cw = ui.GetContentRegionAvail()
     characterButton(nil, state, cx, cy, cw, s)
-    for k, character in ipairs(view and view.characters or {}) do
+    for k, character in ipairs(view and view.characters or NO_ROWS) do
       characterButton(character, state, cx, cy + k * 45 * s, cw, s)
     end
   end
@@ -287,18 +318,15 @@ local function summary(result, x, y, w, s)
   if not T.Icon(x + p, iy, icon, s, texture, u0, v0, u1, v1, C.accent) then
     Icons.Draw("Inventory", x + p + icon / 2, iy + icon / 2, 20 * s, C.accent)
   end
-  local slots = #result.items
-  local count = slots .. (slots == 1 and " slot" or " slots")
+  local count = result.slotText
   local right = x + w - p
   local startX = x + p + icon + 11 * s
   T.Text(right, y + 25 * s, count, C.muted, FONT_CAPTION, "right")
   fit(startX, y + 12 * s, result.title or "Item results", right - startX - T.TextSize(count, FONT_CAPTION) - 7 * s,
     C.text, T.font.normal)
-  local live = result.live .. " live"
-  local cached = result.cached .. " last seen"
-  local tx = startX + T.Text(startX, y + 36 * s, live, liveColor(), FONT_CAPTION) + 7 * s
+  local tx = startX + T.Text(startX, y + 36 * s, result.liveText, liveColor(), FONT_CAPTION) + 7 * s
   T.Text(tx, y + 36 * s, "·", C.muted, FONT_CAPTION)
-  fit(tx + 10 * s, y + 36 * s, cached, right - tx - 10 * s, C.gold, FONT_CAPTION)
+  fit(tx + 10 * s, y + 36 * s, result.cachedText, right - tx - 10 * s, C.gold, FONT_CAPTION)
   rule(x, y + h, x + w, y + h)
   return h
 end
@@ -312,48 +340,64 @@ local function columns(x, w, s)
   return left, location, quantity, freshness, right
 end
 
+local function rowLabels(result, item, index)
+  local labels = result.labels[index]
+  if labels then return labels end
+  local character = result.sessions[item.character]
+  local session = SESSION_LABEL[character and character.session] or SESSION_LABEL.offline
+  local slot, shortSlot = slotLabel(item)
+  labels = {
+    owner = result.title and item.character or item.name,
+    session = result.title and session or (item.character .. " · " .. session),
+    sessionName = session,
+    place = item.where == "bank" and "Personal bank" or "Bags",
+    slot = slot, shortSlot = shortSlot, count = tostring(item.count),
+    freshness = item.live and "Live now" or ageLabel(item.age),
+  }
+  result.labels[index] = labels
+  return labels
+end
+
 local function drawRow(result, item, index, x, y, w, h, s)
   if index % 2 == 0 then panel(x, y, w, h, C.ink, 0.035) end
   local left, location, quantity, freshness, right = columns(x, w, s)
-  local character = result.sessions[item.character]
-  local session = SESSION_LABEL[character and character.session] or SESSION_LABEL.offline
-  local characterLine = result.title and item.character or item.name
-  local sessionLine = result.title and session or (item.character .. " · " .. session)
-  local place = item.where == "bank" and "Personal bank" or "Bags"
-  local slot, shortSlot = slotLabel(item)
-  local placeWidth = quantity - location - math.max(21 * s, T.TextSize(tostring(item.count), FONT_BODY) + 5 * s)
-  local shownSlot = T.TextSize(slot, FONT_CAPTION) > placeWidth and shortSlot or slot
+  local labels = rowLabels(result, item, index)
+  local placeWidth = quantity - location - math.max(21 * s, T.TextSize(labels.count, FONT_BODY) + 5 * s)
+  local shownSlot = T.TextSize(labels.slot, FONT_CAPTION) > placeWidth and labels.shortSlot or labels.slot
 
-  fit(left, y + 7 * s, characterLine, location - left - 6 * s, C.text, FONT_BODY)
-  fit(left, y + 24 * s, sessionLine, location - left - 6 * s, C.muted, FONT_CAPTION)
+  fit(left, y + 7 * s, labels.owner, location - left - 6 * s, C.text, FONT_BODY)
+  fit(left, y + 24 * s, labels.session, location - left - 6 * s, C.muted, FONT_CAPTION)
   local placeX = location
   if placeWidth >= 130 * s then
     Icons.Draw(item.where == "bank" and "Bazaar Search" or "Inventory", location + 6 * s, y + 14 * s, 12 * s, C.accent)
     placeX = placeX + 16 * s
   end
-  fit(placeX, y + 7 * s, place, placeWidth - (placeX - location), C.heading, FONT_BODY)
+  fit(placeX, y + 7 * s, labels.place, placeWidth - (placeX - location), C.heading, FONT_BODY)
   fit(location, y + 24 * s, shownSlot, placeWidth, C.muted, FONT_CAPTION)
-  T.Text(quantity, y + 15 * s, tostring(item.count), C.text, FONT_BODY, "right")
+  T.Text(quantity, y + 15 * s, labels.count, C.text, FONT_BODY, "right")
   local freshColor = item.live and liveColor() or C.gold
   if item.live then
     dot(freshness + 3 * s, y + 22 * s, s, freshColor)
   else
     Icons.Draw("Alarm", freshness + 5 * s, y + 15 * s, 10 * s, freshColor)
   end
-  fit(freshness + 13 * s, y + (item.live and 15 or 7) * s, item.live and "Live now" or ageLabel(item.age),
+  fit(freshness + 13 * s, y + (item.live and 15 or 7) * s, labels.freshness,
     right - freshness - 13 * s, freshColor, FONT_BODY)
   if not item.live then
     local tag = item.where == "bank" and "Bank snapshot" or "Bag snapshot"
     fit(freshness + 13 * s, y + 24 * s, tag, right - freshness - 13 * s, C.muted, FONT_CAPTION)
   end
   if ui.IsWindowHovered() and ui.IsMouseHoveringRect(x, y, x + w, y + h, true) then
-    local when = item.live and "Live now" or ageLabel(item.age)
-    if not item.live and item.seen and item.seen > 0 then
-      local ok, exact = pcall(os.date, "%b %d, %Y at %I:%M %p", item.seen)
-      if ok and exact then when = "Last seen " .. exact end
+    if not labels.tooltip then
+      local when = labels.freshness
+      if not item.live and item.seen and item.seen > 0 then
+        local ok, exact = pcall(os.date, "%b %d, %Y at %I:%M %p", item.seen)
+        if ok and exact then when = "Last seen " .. exact end
+      end
+      labels.tooltip = item.name .. " × " .. labels.count .. "\n" .. item.character .. " · " .. labels.sessionName
+        .. "\n" .. labels.place .. " · " .. labels.slot .. "\n" .. when
     end
-    ui.SetTooltip(item.name .. " × " .. item.count .. "\n" .. item.character .. " · " .. session
-      .. "\n" .. place .. " · " .. slot .. "\n" .. when)
+    ui.SetTooltip(labels.tooltip)
   end
   rule(x, y + h, x + w, y + h)
 end
@@ -428,7 +472,9 @@ local function windowBounds(state, io, s)
 end
 
 local function rememberBounds(state, x, y, w, h, s, expectedX, expectedY, expectedW, expectedH)
-  state.drawn = { x = x, y = y, w = w, h = h }
+  local drawn = state.drawn or {}
+  drawn.x, drawn.y, drawn.w, drawn.h = x, y, w, h
+  state.drawn = drawn
   local layout = state.layout
   -- A viewport clamp changes the drawn bounds, while an actual move or resize updates the saved preference.
   if math.abs(x - expectedX) >= 1 then layout.x, state.saveLayout = x, true end
@@ -508,20 +554,24 @@ function Finder.open(query)
   window.pollAt = nil
 end
 
-function Finder.frame()
-  if not API.session.InGame() then
-    if window.open or window.view then window = { open = false, query = "", area = "all" } end
+function Finder.frame(inGame)
+  if not window.open then return end
+  if inGame == nil then inGame = API.session.InGame() end
+  if not inGame then
+    window = { open = false, query = "", area = "all" }
     return
   end
-  if not window.open then return end
   local now = ui.GetTime()
-  local query = searchTerm(window.query)
-  if window.pollAt == nil or now < window.pollAt or now - window.pollAt >= 0.25 or window.pollQuery ~= query then
-    window.view = inventoryView(query)
+  local query = searchTerm(window)
+  local elapsed = window.pollAt and now - window.pollAt
+  if not elapsed or elapsed < 0 or elapsed >= REFRESH_INTERVAL or window.pollQuery ~= query then
+    window.view = inventoryView(query, window.view)
     window.pollAt, window.pollQuery = now, query
   end
   Finder.draw(window.view, window)
-  if not window.open then window.view, window.result = nil, nil end
+  if not window.open then
+    window.view, window.result, window.characterOptions, window.characterOptionsView = nil, nil, nil, nil
+  end
 end
 
 HailstoneStowAltFinder = Finder

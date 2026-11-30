@@ -6,12 +6,15 @@ local finderQuery
 local stackTargets, stackRemainder, stackPin, merges
 local timeToExpand = true
 local consumedRight = 0
+local measurements, sharedCoin = 0, "34"
+local fontHeight = 12
 
 local color = setmetatable({}, {__index = function() return {1, 1, 1, 1} end})
 local model = {
   get = function(key) return key == "compressEmpty" and timeToExpand or false end,
   canPlace = function(cell) return cell.fits end,
   click = function(cell) clicks[#clicks + 1] = cell.place end,
+  hasStackTarget = function() return stackTargets ~= nil end,
   stackTargets = function(_, pin) stackPin = pin; return stackTargets end,
   mergeHeld = function(stacks)
     assert(stacks == stackTargets)
@@ -30,7 +33,7 @@ local replacements = {
   ["lib/theme.lua"] = {
     color = color, font = {small = "small"},
     Text = function(_, _, text) labels[last] = text end,
-    TextSize = function(s) return #s * 6, 12 end,
+    TextSize = function(s) measurements = measurements + 1; return #s * fontHeight / 2, fontHeight end,
     Thousands = tostring,
     Fit = function(s) return s end,
     TakeRightClick = function() consumedRight = consumedRight + 1 end,
@@ -39,7 +42,7 @@ local replacements = {
 dofile = function(path) return replacements[path] or load(path) end
 hs = {UI = {
   character = {Money = function() return 1234 end},
-  windows = {Text = function(_, id) return id == "shared" and "34" or "1234" end},
+  windows = {Text = function(_, id) return id == "shared" and sharedCoin or "1234" end},
   inventory = {
     ItemJob = nop, Item = function() return held end, CursorSlot = 33, CanPlace = nop,
   },
@@ -70,8 +73,8 @@ local personal = {scope = "bank", free = 3, capacity = 16, cells = {
 local shared = {scope = "shared", free = 2, capacity = 8, cells = {
   {place = "s:0"}, {place = "s:1", fits = true},
 }}
-local measured = dock.measure("BankWnd", "bank", {coins = {"platinum"}, sharedCoin = "shared"}, state, 1,
-  {personal, shared})
+local options = {coins = {"platinum"}, sharedCoin = "shared"}
+local measured = dock.measure("BankWnd", "bank", options, state, 1, {personal, shared})
 
 local function draw(width)
   positions, labels = {}, {}
@@ -97,6 +100,24 @@ assert(positions["##stowDock.altFinder"], "Alt Finder is available without the n
 assert(labels["##stowCoin.shared"] == "S 34")
 assert(labels["##stowDock.empty.bank"] == "P 3")
 assert(labels["##stowDock.empty.shared"] == "S 2")
+local reads = measurements
+assert(dock.measure("BankWnd", "bank", options, state, 1, {personal, shared}) == measured)
+draw(measured.width)
+assert(measurements == reads, "unchanged coin counts and capacity reuse the measured layout")
+fontHeight = 24
+local enlarged = dock.measure("BankWnd", "bank", options, state, 1, {personal, shared}, 24)
+assert(enlarged.width > measured.width and enlarged.row > measured.row,
+  "minimum text size invalidates dock measurements at unchanged UI scale")
+fontHeight = 12
+measured = dock.measure("BankWnd", "bank", options, state, 1, {personal, shared})
+local originalWidth = measured.width
+sharedCoin = "3456"
+assert(dock.measure("BankWnd", "bank", options, state, 1, {personal, shared}) == measured)
+assert(measured.width > originalWidth, "a changed coin count still recalculates the dock width")
+draw(measured.width)
+assert(labels["##stowCoin.shared"] == "S 3456")
+sharedCoin = "34"
+dock.measure("BankWnd", "bank", options, state, 1, {personal, shared})
 local height = dock.height(measured, measured.width)
 draw(measured.width + 180)
 assert(positions["##stowDock.close"].y == measured.padding)
@@ -143,8 +164,11 @@ assert(not state.expandedFree.shared)
 assert(#clicks == 2)
 
 local carried = {scope = "inventory", free = 0, capacity = 8, cells = {}, pin = "i:24"}
-hit, hover, held = "##stowDock.empty.inventory", "##stowDock.empty.inventory", {name = "Held stack"}
+hit, hover, held = nil, "##stowDock.empty.inventory", {name = "Held stack"}
 stackTargets, merges = {{place = "i:24:1"}}, 0
+dock.drawTarget(inventory, carried, 0, 0, 30, 30, false)
+assert(stackPin == nil and merges == 0 and tooltip:match("fill matching stacks"))
+hit = hover
 dock.drawTarget(inventory, carried, 0, 0, 30, 30, false)
 assert(merges == 1 and #clicks == 2 and stackPin == "i:24")
 assert(tooltip:match("fill matching stacks"))

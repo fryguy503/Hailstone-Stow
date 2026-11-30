@@ -6,6 +6,7 @@ local icons = dofile("lib/menuicons.lua")
 local API = hs.UI
 local C = T.color
 local D = {}
+local noOptions = {}
 
 local views = {
   {id = "grouped", name = "Category cards"}, {id = "combined", name = "Combined"},
@@ -17,131 +18,184 @@ local targetNames = {
   bank = {label = "Personal bank", long = "Personal ", short = "P "},
   shared = {label = "Shared bank", long = "Shared ", short = "S "},
 }
+for scope, name in pairs(targetNames) do
+  name.dockId, name.tileId = "##stowDock.empty." .. scope, "##stowSlot.empty." .. scope
+end
 
 local function value(setting)
   if type(setting) == "function" then return setting() end
   return setting
 end
 
-function D.measure(screen, scope, opts, state, scale, targets)
+local function newDock(screen, scope, opts, state, scale, targets, textFloor)
   local lineH = select(2, T.TextSize("Ag", T.font.small))
   local h = math.max(18 * scale, lineH + 4 * scale)
   local padding, gap = 3 * scale, 2 * scale
   local dock = {screen = screen, scope = scope, opts = opts, state = state, scale = scale,
-    row = h, padding = padding, gap = gap, width = padding * 2 - gap, tokens = {}}
-  local function add(record, right)
-    record.right = right
-    dock.tokens[#dock.tokens + 1] = record
-    dock.width = dock.width + record.width + gap
-  end
-  local function measure(text)
-    return T.TextSize(text, T.font.small)
-  end
-  local function expandedText(record, text)
-    record.expandedText = text
-    record.expansion = measure(text) - measure(record.text)
-    return record
+    row = h, lineH = lineH, padding = padding, gap = gap, tokens = {}, targetCount = #targets,
+    jobState = {}, textFloor = textFloor}
+  local tokens = dock.tokens
+  local function addControl(id, width, right, label)
+    tokens[#tokens + 1] = {id = id, button = "##stowDock." .. id, width = width, right = right, text = label}
   end
   local title = state.title or "Stow"
-  add({id = "move", text = title, width = measure(title) + 15 * scale})
+  addControl("move", T.TextSize(title, T.font.small) + 15 * scale, false, title)
+  tokens[1].inset = 13 * scale
   local coinWindow = opts.coinWindow or screen
-  local purse = scope == "inventory" and {API.character.Money()} or nil
-  local function coin(id, denomination, shared)
-    local count = tonumber((API.windows.Text(coinWindow, id))) or (purse and purse[denomination]) or 0
-    local amount = T.Thousands(count)
-    local text = shared and "S " .. amount or amount
-    local record = {id = id, window = coinWindow, count = count, width = measure(text) + 13 * scale,
-      text = text, denomination = denomination, shared = shared}
-    if shared then expandedText(record, "Shared " .. amount) end
-    add(record)
+  dock.usePurse = scope == "inventory" and coinWindow == "InventoryWindow"
+  local function addCoin(id, denomination, shared)
+    tokens[#tokens + 1] = {id = id, button = "##stowCoin." .. id, window = coinWindow,
+      denomination = denomination, shared = shared, inset = 11 * scale}
   end
-  for i, id in ipairs(opts.coins or {}) do coin(id, i) end
-  if opts.sharedCoin then coin(opts.sharedCoin, 1, true) end
-  local done, total, job = API.inventory.ItemJob()
-  dock.job = done and total and {done = done, total = total, kind = job} or nil
-  add({id = "search", width = h}, true)
-  add({id = "altFinder", width = h}, true)
-  if scope == "inventory" then add({id = "organize", width = h}, true) end
-  for _, id in ipairs({"stack", "bags", "options"}) do
-    add({id = id, width = h}, true)
+  for i, id in ipairs(opts.coins or noOptions) do addCoin(id, i) end
+  if opts.sharedCoin then addCoin(opts.sharedCoin, 1, true) end
+  dock.lastCoin = #tokens
+  addControl("search", h, true)
+  addControl("altFinder", h, true)
+  if scope == "inventory" then addControl("organize", h, true) end
+  addControl("stack", h, true)
+  addControl("bags", h, true)
+  addControl("options", h, true)
+  dock.firstTarget = #tokens + 1
+  for _ = 1, #targets do
+    tokens[#tokens + 1] = {right = true, inset = 14 * scale}
   end
-  for _, target in ipairs(targets) do
-    local name = targetNames[target.scope]
-    local amount = T.Thousands(target.free)
-    local text = (name.short or "") .. amount
-    local record = {id = "empty", target = target, text = text, width = measure(text) + 14 * scale}
-    if name.long then expandedText(record, name.long .. amount) end
-    add(record, true)
+  addControl("close", h, true)
+  return dock
+end
+
+local function setAmount(token, amount, short, long, padding)
+  local text = short and short .. amount or amount
+  local width = T.TextSize(text, T.font.small)
+  token.amount, token.text, token.width = amount, text, width + padding
+  token.expandedText = long and long .. amount
+  token.expansion = long and T.TextSize(token.expandedText, T.font.small) - width
+end
+
+function D.measure(screen, scope, opts, state, scale, targets, textFloor)
+  opts = opts or noOptions
+  local dock = state.dock
+  if not dock or dock.screen ~= screen or dock.scope ~= scope or dock.opts ~= opts or dock.scale ~= scale
+    or dock.textFloor ~= textFloor or dock.tokens[1].text ~= (state.title or "Stow") or dock.targetCount ~= #targets then
+    dock = newDock(screen, scope, opts, state, scale, targets, textFloor)
+    state.dock = dock
   end
-  add({id = "close", width = h}, true)
+  local dirty = not dock.width
+  local loadedPurse, platinum, gold, silver, copper
+  for index = 2, dock.lastCoin do
+    local token = dock.tokens[index]
+    local count
+    if not dock.usePurse then count = tonumber((API.windows.Text(token.window, token.id))) end
+    if count == nil and scope == "inventory" then
+      if not loadedPurse then
+        platinum, gold, silver, copper = API.character.Money()
+        loadedPurse = true
+      end
+      local denomination = token.denomination
+      if denomination == 1 then count = platinum
+      elseif denomination == 2 then count = gold
+      elseif denomination == 3 then count = silver
+      elseif denomination == 4 then count = copper end
+    end
+    count = count or 0
+    if count ~= token.count then
+      token.count = count
+      setAmount(token, T.Thousands(count), token.shared and "S ", token.shared and "Shared ", 13 * scale)
+      dirty = true
+    end
+  end
+  for i, target in ipairs(targets) do
+    local token = dock.tokens[dock.firstTarget + i - 1]
+    token.target = target
+    if token.count ~= target.free or token.scope ~= target.scope then
+      local name = targetNames[target.scope]
+      token.count, token.scope = target.free, target.scope
+      setAmount(token, T.Thousands(target.free), name.short, name.long, token.inset)
+      dirty = true
+    end
+  end
+  if dirty then
+    local width = dock.padding * 2 - dock.gap
+    for _, token in ipairs(dock.tokens) do width = width + token.width + dock.gap end
+    dock.width, dock.layoutWidth = width, nil
+  end
+  local done, total, kind = API.inventory.ItemJob()
+  if done and total then
+    local job = dock.jobState
+    job.done, job.total, job.kind = done, total, kind
+    dock.job = job
+  else
+    dock.job = nil
+  end
   return dock
 end
 
 -- Pack compact labels first, then expand labels within each row's unused space.
 -- The title and coins start at the left. Each row of tools ends at the right.
-local function place(dock, width, visit)
+local function layoutRow(dock, first, last, limit, used, right, pad, y)
+  local spare = limit - used
+  for i = first, last do
+    local token = dock.tokens[i]
+    local extra = token.expansion
+    if extra and extra <= spare and token.width <= limit then
+      token.extra = extra
+      spare = spare - extra
+      if token.right then right = right + extra end
+    else
+      token.extra = nil
+    end
+  end
+  local x, toolX = pad, pad + limit - right
+  for i = first, last do
+    local token = dock.tokens[i]
+    local w = math.min(limit, token.width) + (token.extra or 0)
+    token.x, token.y, token.w = token.right and toolX or x, y, w
+    if token.inset then
+      local text = token.extra and token.expandedText or token.text
+      token.label = T.Fit(text, math.max(1, w - token.inset), T.font.small)
+    end
+    if token.right then toolX = toolX + w + dock.gap else x = x + w + dock.gap end
+  end
+end
+
+function D.height(dock, width)
+  if width == dock.layoutWidth then return dock.layoutHeight end
   local gap = dock.gap
   local pad = math.min(dock.padding, math.max(0, (width - 1) / 2))
   local limit = math.max(1, width - pad * 2)
   local y, first, used, right = dock.padding, 1, 0, 0
-  local function row(last)
-    if not visit then return end
-    local expand = {}
-    local spare = limit - used
-    for i = first, last do
-      local token = dock.tokens[i]
-      local extra = token.expansion
-      if extra and extra <= spare and token.width <= limit then
-        expand[i] = extra
-        spare = spare - extra
-        if token.right then right = right + extra end
-      end
-    end
-    local x, toolX = pad, pad + limit - right
-    for i = first, last do
-      local token = dock.tokens[i]
-      local w = math.min(limit, token.width) + (expand[i] or 0)
-      visit(token, token.right and toolX or x, y, w, expand[i] and token.expandedText or token.text)
-      if token.right then toolX = toolX + w + gap else x = x + w + gap end
-    end
-  end
   for i, token in ipairs(dock.tokens) do
     local w = math.min(limit, token.width)
     if used > 0 and used + gap + w > limit then
-      row(i - 1)
+      layoutRow(dock, first, i - 1, limit, used, right, pad, y)
       first, used, right = i, 0, 0
       y = y + dock.row + gap
     end
     used = used > 0 and used + gap + w or w
     if token.right then right = right > 0 and right + gap + w or w end
   end
-  row(#dock.tokens)
-  return y + dock.row + dock.padding
+  layoutRow(dock, first, #dock.tokens, limit, used, right, pad, y)
+  dock.layoutWidth, dock.layoutHeight = width, y + dock.row + dock.padding
+  return dock.layoutHeight
 end
 
-function D.height(dock, width)
-  return place(dock, width)
+local function label(dock, x, y, text, color)
+  T.Text(x, y + (dock.row - dock.lineH) / 2, text, color, T.font.small)
 end
 
-local function label(x, y, h, text, color)
-  local _, th = T.TextSize(text, T.font.small)
-  T.Text(x, y + (h - th) / 2, text, color, T.font.small)
-end
-
-local function drawCoin(dock, token, x, y, w, text)
+local function drawCoin(dock, token, x, y, w)
   local s, h = dock.scale, dock.row
-  local click = ui.InvisibleButton("##stowCoin." .. token.id, w, h)
+  local click = ui.InvisibleButton(token.button, w, h)
   local hover = ui.IsItemHovered()
   local coin = TC.COIN[token.denomination]
   local accent = coin[3]
   if hover then ui.DrawRectFilled(x, y, x + w, y + h, accent[1], accent[2], accent[3], 0.18, 3 * s) end
   ui.DrawCircleFilled(x + 5 * s, y + h / 2, 3 * s, accent[1], accent[2], accent[3], 1)
-  label(x + 10 * s, y, h, T.Fit(text, math.max(1, w - 11 * s), T.font.small),
-    token.count > 0 and C.text or C.muted)
+  label(dock, x + 10 * s, y, token.label, token.count > 0 and C.text or C.muted)
   if hover then
     local hint = value(dock.opts.coinHint) or "Click to pick up or deposit coin (Shift: all)"
     local name = token.shared and "Shared platinum" or coin[2]
-    ui.SetTooltip(name .. "  " .. T.Thousands(token.count) .. "\n" .. hint)
+    ui.SetTooltip(name .. "  " .. token.amount .. "\n" .. hint)
   end
   if click and API.windows.ChildState(token.window, token.id) ~= false then
     API.windows.ClickChild(token.window, token.id, "left")
@@ -183,7 +237,7 @@ local function availableSlots(cells, preview)
   local first, fallback, compatible, unknown
   compatible, unknown = 0, 0
   for _, cell in ipairs(cells) do
-    local fit = S.canPlace(cell)
+    local fit = S.canPlace(cell, true)
     if fit == true then
       first, compatible = first or cell, compatible + 1
       if not preview then break end
@@ -194,38 +248,54 @@ local function availableSlots(cells, preview)
   return first or fallback, compatible, unknown
 end
 
-function D.drawTarget(dock, target, x, y, w, h, asTile)
+function D.drawTarget(dock, target, x, y, w, h, asTile, token)
   local state, s = dock.state, dock.scale
   local scope, cells = target.scope, target.cells
-  local prefix = asTile and "##stowSlot.empty." or "##stowDock.empty."
+  local name = targetNames[scope]
   ui.SetCursorScreenPos(x, y)
-  local hit = ui.InvisibleButton(prefix .. scope, w, h)
+  local hit = ui.InvisibleButton(asTile and name.tileId or name.dockId, w, h)
   local hover = ui.IsItemHovered()
   local held = (hover or hit) and API.inventory.Item(API.inventory.CursorSlot)
   local expands = S.get("compressEmpty") and #cells > 0
   local destination, compatible, unknown
   if held then destination, compatible, unknown = availableSlots(cells, hover) end
-  local stacks = held and scope == "inventory" and S.stackTargets(held, target.pin)
+  local stacks
+  if held and scope == "inventory" then
+    if hit then stacks = S.stackTargets(held, target.pin)
+    elseif hover then stacks = S.hasStackTarget(held, target.pin) end
+  end
   local scopeColor = scope == "shared" and C.platinum or C.accent
   local color = held and ((stacks or destination) and C.good or C.danger) or scopeColor
   if asTile or hover or (expands and state.expandedFree[scope]) then
     local alpha = (hover or state.expandedFree[scope]) and 0.16 or 0.09
     ui.DrawRectFilled(x, y, x + w, y + h, color[1], color[2], color[3], alpha, 3 * s)
   end
-  local amount = T.Thousands(target.free)
-  local name = targetNames[scope]
+  local amount = token and token.amount
+  if not amount then
+    if target.formattedFree ~= target.free then
+      target.formattedFree, target.freeText = target.free, T.Thousands(target.free)
+      target.labelWidth = nil
+    end
+    amount = target.freeText
+  end
   if asTile then
     ui.DrawRect(x, y, x + w, y + h, color[1], color[2], color[3], 0.55, 3 * s, 1)
-    local text = T.Fit(amount, math.max(1, w - 4 * s), T.font.small)
-    local _, th = T.TextSize(text, T.font.small)
-    T.Text(x + w / 2, y + (h - th) / 2, text, color, T.font.small, "center")
+    local width = math.max(1, w - 4 * s)
+    if target.labelScale ~= s or target.labelWidth ~= width then
+      target.labelScale, target.labelWidth, target.freeLabel = s, width, T.Fit(amount, width, T.font.small)
+    end
+    T.Text(x + w / 2, y + (h - dock.lineH) / 2, target.freeLabel, color, T.font.small, "center")
   else
     local mid = y + h / 2
     ui.DrawRect(x + 3 * s, mid - 3 * s, x + 9 * s, mid + 3 * s, color[1], color[2], color[3], 0.9, s, 1)
-    local text = (name.short or "") .. amount
-    local avail = math.max(1, w - 14 * s)
-    if name.long and T.TextSize(name.long .. amount, T.font.small) <= avail then text = name.long .. amount end
-    label(x + 12 * s, y, h, T.Fit(text, avail, T.font.small), color)
+    local text = token and token.label
+    if not text then
+      local avail = math.max(1, w - 14 * s)
+      local extended = name.long and name.long .. amount
+      text = extended and T.TextSize(extended, T.font.small) <= avail and extended or (name.short or "") .. amount
+      text = T.Fit(text, avail, T.font.small)
+    end
+    label(dock, x + 12 * s, y, text, color)
   end
   if hover then
     local message = string.format("%s\n%s / %s slots free", name.label, amount, T.Thousands(target.capacity))
@@ -263,7 +333,7 @@ end
 
 local function drawControl(dock, token, x, y, w)
   local id, state, h, s = token.id, dock.state, dock.row, dock.scale
-  local click = ui.InvisibleButton("##stowDock." .. id, w, h)
+  local click = ui.InvisibleButton(token.button, w, h)
   local hover = ui.IsItemHovered()
   local active = (id == "search" and state.searchOpen) or (id == "bags" and state.showBags) or (id == "stack" and dock.job)
   local busy = id == "organize" and dock.job
@@ -273,7 +343,7 @@ local function drawControl(dock, token, x, y, w)
   if id == "move" then
     ui.DrawRectFilled(x + 3 * s, y + h / 2 - 2 * s, x + 7 * s, y + h / 2 + 2 * s,
       C.accent[1], C.accent[2], C.accent[3], 1, s)
-    label(x + 11 * s, y, h, T.Fit(token.text, math.max(1, w - 13 * s), T.font.small), C.text)
+    label(dock, x + 11 * s, y, token.label, C.text)
     if hover then
       local caption = value(dock.opts.caption)
       tip = S.get("windowLocked") and "Window position locked" or "Drag to move"
@@ -298,7 +368,7 @@ local function drawControl(dock, token, x, y, w)
       if click then S.organize() end
     elseif id == "stack" then
       if dock.job then
-        tip = string.format("Stop %s (%d / %d)", dock.job.kind or "item job", dock.job.done, dock.job.total)
+        if hover then tip = string.format("Stop %s (%d / %d)", dock.job.kind or "item job", dock.job.done, dock.job.total) end
       else
         tip = dock.scope == "bank" and "Restack matching items in the personal bank" or "Restack matching items"
       end
@@ -312,7 +382,7 @@ local function drawControl(dock, token, x, y, w)
       tip = "View and item options"
       if click then ui.OpenPopup("##stowDock.optionsMenu") end
     elseif id == "close" then
-      tip = "Close " .. (state.title or "Stow")
+      if hover then tip = "Close " .. (state.title or "Stow") end
       if click then state.closeRequested = true end
     end
   end
@@ -337,7 +407,7 @@ local function interactionMenu(dock)
       S.sell()
     end
     ui.Separator()
-    for _, action in ipairs(dock.opts.extraActions or {}) do
+    for _, action in ipairs(dock.opts.extraActions or noOptions) do
       if (not action.available or action.available()) and ui.MenuItem(action.label) then action.run() end
     end
     if ui.MenuItem("Stow Settings") then dock.state.settingsRequested = true end
@@ -360,16 +430,16 @@ function D.draw(dock, width)
   ui.DrawRectFilled(x, y, x + width, y + h, C.panel[1], C.panel[2], C.panel[3], 0.97, 4 * s)
   ui.DrawRect(x, y, x + width, y + h, C.accent[1], C.accent[2], C.accent[3], 0.28, 4 * s, 1)
   dock.state.dragging = false
-  place(dock, width, function(token, dx, dy, w, text)
-    local tx, ty = x + dx, y + dy
+  for _, token in ipairs(dock.tokens) do
+    local tx, ty, w = x + token.x, y + token.y, token.w
     if token.target then
-      D.drawTarget(dock, token.target, tx, ty, w, dock.row)
+      D.drawTarget(dock, token.target, tx, ty, w, dock.row, false, token)
     else
       ui.SetCursorScreenPos(tx, ty)
-      if token.denomination then drawCoin(dock, token, tx, ty, w, text)
+      if token.denomination then drawCoin(dock, token, tx, ty, w)
       else drawControl(dock, token, tx, ty, w) end
     end
-  end)
+  end
   ui.SetCursorPos(cx, cy)
   ui.Dummy(width, h)
   interactionMenu(dock)
