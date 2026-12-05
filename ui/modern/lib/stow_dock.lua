@@ -50,6 +50,10 @@ local function newDock(screen, scope, opts, state, scale, targets, textFloor)
   for i, id in ipairs(opts.coins or noOptions) do addCoin(id, i) end
   if opts.sharedCoin then addCoin(opts.sharedCoin, 1, true) end
   dock.lastCoin = #tokens
+  if opts.changeButton then
+    addControl("change", T.TextSize("Change", T.font.small) + 10 * scale, false, "Change")
+    tokens[#tokens].inset = 10 * scale
+  end
   addControl("search", h, true)
   addControl("altFinder", h, true)
   if scope == "inventory" then addControl("organize", h, true) end
@@ -337,8 +341,11 @@ local function drawControl(dock, token, x, y, w)
   local hover = ui.IsItemHovered()
   local active = (id == "search" and state.searchOpen) or (id == "bags" and state.showBags) or (id == "stack" and dock.job)
   local busy = id == "organize" and dock.job
+  local disabled = id == "change" and API.windows.ChildState(dock.screen, dock.opts.changeButton) ~= true
   local color = busy and C.faint or ((active or hover) and C.accent or C.muted)
-  if active or hover then ui.DrawRectFilled(x, y, x + w, y + h, color[1], color[2], color[3], 0.15, 3 * s) end
+  if active or (hover and not disabled) then
+    ui.DrawRectFilled(x, y, x + w, y + h, color[1], color[2], color[3], 0.15, 3 * s)
+  end
   local tip
   if id == "move" then
     ui.DrawRectFilled(x + 3 * s, y + h / 2 - 2 * s, x + 7 * s, y + h / 2 + 2 * s,
@@ -350,6 +357,10 @@ local function drawControl(dock, token, x, y, w)
       if caption and caption ~= "" then tip = caption .. "\n" .. tip end
     end
     state.dragging = not S.get("windowLocked") and ui.IsItemActive() and ui.IsMouseDragging(ui.Mouse.Left, 0)
+  elseif id == "change" then
+    label(dock, x + 5 * s, y, token.label, disabled and C.faint or C.text)
+    tip = "Convert carried and personal bank coin to the highest denominations"
+    if click and not disabled then API.windows.ClickChild(dock.screen, dock.opts.changeButton, "left") end
   else
     glyph(id == "stack" and dock.job and "stop" or id, x + w / 2, y + h / 2, color, s)
     if id == "search" then

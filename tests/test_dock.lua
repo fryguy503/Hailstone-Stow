@@ -29,7 +29,10 @@ local replacements = {
   ["lib/stow_options.lua"] = {},
   ["lib/stow_alt_finder.lua"] = {open = function(query) finderQuery = query end},
   ["lib/menuicons.lua"] = {Draw = nop},
-  ["lib/trade_common.lua"] = {COIN = {{"pp", "Platinum", color.platinum}}},
+  ["lib/trade_common.lua"] = {COIN = {
+    {"pp", "Platinum", color.platinum}, {"gp", "Gold", color.gold},
+    {"sp", "Silver", color.silver}, {"cp", "Copper", color.copper},
+  }},
   ["lib/theme.lua"] = {
     color = color, font = {small = "small"},
     Text = function(_, _, text) labels[last] = text end,
@@ -191,4 +194,41 @@ assert(finderQuery == "Spider Silk" and tooltip:match("Alt Finder"))
 local carriedFinder = dock.measure("InventoryWnd", "inventory", {}, state, 1, {})
 dock.draw(carriedFinder, carriedFinder.width)
 assert(positions["##stowDock.altFinder"], "Alt Finder is available from carried bags too")
+
+local registered, nativeClicks, changeAvailable = {}, {}, false
+ui.window = function(name, render) registered[name] = render end
+hs.UI.session = {InGame = function() return true end}
+hs.UI.windows.ChildState = function(window, child)
+  assert((window == "BankWnd" or window == "BigBankWnd") and child == "ChangeButton")
+  return changeAvailable
+end
+hs.UI.windows.ClickChild = function(window, child, button)
+  nativeClicks[#nativeClicks + 1] = {window, child, button}
+end
+replacements["lib/stow_view.lua"] = {
+  active = function() return true end,
+  compact = function(window, _, _, scope, bankOptions)
+    measured = dock.measure(window, scope, bankOptions, state, 1, {personal, shared})
+    draw(measured.width)
+  end,
+}
+load("ui/modern/bank.lua")
+
+hit, hover = "##stowDock.change", "##stowDock.change"
+registered.Bank()
+assert(labels[hit] == "Change" and #nativeClicks == 0, "disabled Change does not call the banker")
+changeAvailable = true
+for _, name in ipairs({"Bank", "Big Bank"}) do
+  registered[name]()
+  local click = nativeClicks[#nativeClicks]
+  assert(click[1] == (name == "Bank" and "BankWnd" or "BigBankWnd"))
+  assert(click[2] == "ChangeButton" and click[3] == "left")
+  assert(tooltip:match("carried and personal bank"))
+end
+assert(#nativeClicks == 2)
+hit, hover = nil, nil
+for width = 54, measured.width - 1 do draw(width) end
+positions = {}
+dock.draw(carriedFinder, carriedFinder.width)
+assert(not positions["##stowDock.change"], "Change is only shown in the bank")
 print("Stow dock tests passed")

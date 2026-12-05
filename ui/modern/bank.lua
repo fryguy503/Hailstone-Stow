@@ -13,6 +13,7 @@ local function register(name, screen, prefix)
     coins = { prefix .. "Money0", prefix .. "Money1", prefix .. "Money2", prefix .. "Money3" },
     sharedCoin = prefix .. "SharedMoney0",
     coinHint = "Pick up banked coin or deposit the coin on your cursor",
+    changeButton = "ChangeButton",
     caption = function() return API.windows.Text(screen, prefix .. "BankerName") end,
     extraActions = {
       { label = "Auto-Bank", run = nativeAction("AutoButton") },
