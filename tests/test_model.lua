@@ -487,11 +487,21 @@ local function testTradeskillBags()
     row("i:24:0", "carried", 24, 0, stack),
     row("i:25", "carried", 25, -1, item(92, "Portable Forge", "", {bagSlots = 2, bagType = 10})),
     row("b:0", "bank", 0, -1, item(93, "Bank Satchel", "", {bagSlots = 2, bagType = 58})),
+    row("s:1", "shared", 1, -1, item(94, "Shared Satchel", "", {bagSlots = 1, bagType = 58})),
+    row("s:1:0", "shared", 1, 0, silk(6)),
   }
   eq(S.get("preferTradeskillBags"), true, "tradeskill bag priority starts enabled")
   local view = S.view("inventory", "bags")
   eq(cell(view, "i:24:1").tradeskillBag, true, "specialized storage marks its slots as preferred")
   eq(cell(view, "i:25:0").tradeskillBag, nil, "a combine container is ordinary storage for priority")
+  eq(view.tradeskillCapacity, 2, "inventory counts its specialized capacity separately")
+  eq(view.tradeskillFree, 1, "inventory reports only empty specialized slots as free")
+  eq(view.bags[2].tradeskillCapacity, 2, "pinnable specialized bag has its own capacity")
+  eq(view.bags[2].tradeskillFree, 1, "pinnable specialized bag has its own free count")
+  eq(view.bags[3].tradeskillCapacity, nil, "pinnable combine container has no specialized capacity")
+  eq(S.view("bank").tradeskillFree, 2, "personal bank counts its own empty specialized slots")
+  eq(S.view("shared").tradeskillCapacity, 1, "full specialized shared bag still contributes its capacity")
+  eq(S.view("shared").tradeskillFree, 0, "full specialized shared bag contributes no free slots")
   local regular, specialized = S.stackTargets(host.cursor, nil, true)
   eq(regular[1].place, "i:23:0", "general stack remains a fallback")
   eq(specialized[1].place, "i:24:0", "specialized stack gets priority")
@@ -536,6 +546,16 @@ local function testTradeskillBags()
   eq(S.placeInTradeskillBag(host.cursor), false, "disabled preference falls back to native Auto-Inventory")
   eq(filters("bank", "sort")["b:0"], nil, "disabled preference omits implicit job filters")
   eq(filters("inventory", "sort")["i:23"], "food", "disabled preference preserves explicit filters")
+
+  host.rows[#host.rows + 1] = row("i:24:1", "carried", 24, 1, silk(4))
+  host.revision = host.revision + 1
+  S.set("searchDim", false)
+  view = S.view("inventory", "grouped", "no matching items")
+  eq(view.tradeskillCapacity, 2, "full inventory bag retains specialized capacity during search")
+  eq(view.tradeskillFree, 0, "newly filled specialized slot invalidates the old free count")
+  host.windows.BankWnd = false
+  eq(S.view("bank").tradeskillFree, 0, "closed bank does not promise specialized space")
+  eq(S.view("bank").tradeskillCapacity, 0, "closed bank suppresses the specialized marker")
 end
 
 testGroupingAndSnapshots()

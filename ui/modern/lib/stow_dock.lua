@@ -14,12 +14,15 @@ local views = {
 }
 
 local targetNames = {
-  inventory = {label = "Inventory"},
-  bank = {label = "Personal bank", long = "Personal ", short = "P "},
-  shared = {label = "Shared bank", long = "Shared ", short = "S "},
+  inventory = {label = "Inventory", tradeLong = "Tradeskill ", tradeShort = "T "},
+  bank = {label = "Personal bank", long = "Personal ", short = "P ",
+    tradeLong = "Personal tradeskill ", tradeShort = "P T "},
+  shared = {label = "Shared bank", long = "Shared ", short = "S ",
+    tradeLong = "Shared tradeskill ", tradeShort = "S T "},
 }
 for scope, name in pairs(targetNames) do
   name.dockId, name.tileId = "##stowDock.empty." .. scope, "##stowSlot.empty." .. scope
+  name.tradeId = "##stowDock.empty.tradeskill." .. scope
 end
 
 local function value(setting)
@@ -27,12 +30,12 @@ local function value(setting)
   return setting
 end
 
-local function newDock(screen, scope, opts, state, scale, targets, textFloor)
+local function newDock(screen, scope, opts, state, scale, targetCount, textFloor)
   local lineH = select(2, T.TextSize("Ag", T.font.small))
   local h = math.max(18 * scale, lineH + 4 * scale)
   local padding, gap = 3 * scale, 2 * scale
   local dock = {screen = screen, scope = scope, opts = opts, state = state, scale = scale,
-    row = h, lineH = lineH, padding = padding, gap = gap, tokens = {}, targetCount = #targets,
+    row = h, lineH = lineH, padding = padding, gap = gap, tokens = {}, targetCount = targetCount,
     jobState = {}, textFloor = textFloor}
   local tokens = dock.tokens
   local function addControl(id, width, right, label)
@@ -61,7 +64,7 @@ local function newDock(screen, scope, opts, state, scale, targets, textFloor)
   addControl("bags", h, true)
   addControl("options", h, true)
   dock.firstTarget = #tokens + 1
-  for _ = 1, #targets do
+  for _ = 1, targetCount do
     tokens[#tokens + 1] = {right = true, inset = 14 * scale}
   end
   addControl("close", h, true)
@@ -76,12 +79,27 @@ local function setAmount(token, amount, short, long, padding)
   token.expansion = long and T.TextSize(token.expandedText, T.font.small) - width
 end
 
+local function measureTarget(token, target, count, tradeskill)
+  token.target = target
+  if token.count == count and token.scope == target.scope and token.tradeskill == tradeskill then return false end
+  local name = targetNames[target.scope]
+  token.count, token.scope, token.tradeskill = count, target.scope, tradeskill
+  local short, long = name.short, name.long
+  if tradeskill then short, long = name.tradeShort, name.tradeLong end
+  setAmount(token, T.Thousands(count), short, long, token.inset)
+  return true
+end
+
 function D.measure(screen, scope, opts, state, scale, targets, textFloor)
   opts = opts or noOptions
+  local targetCount = #targets
+  for _, target in ipairs(targets) do
+    if (target.tradeskillCapacity or 0) > 0 then targetCount = targetCount + 1 end
+  end
   local dock = state.dock
   if not dock or dock.screen ~= screen or dock.scope ~= scope or dock.opts ~= opts or dock.scale ~= scale
-    or dock.textFloor ~= textFloor or dock.tokens[1].text ~= (state.title or "Stow") or dock.targetCount ~= #targets then
-    dock = newDock(screen, scope, opts, state, scale, targets, textFloor)
+    or dock.textFloor ~= textFloor or dock.tokens[1].text ~= (state.title or "Stow") or dock.targetCount ~= targetCount then
+    dock = newDock(screen, scope, opts, state, scale, targetCount, textFloor)
     state.dock = dock
   end
   local dirty = not dock.width
@@ -108,14 +126,15 @@ function D.measure(screen, scope, opts, state, scale, targets, textFloor)
       dirty = true
     end
   end
-  for i, target in ipairs(targets) do
-    local token = dock.tokens[dock.firstTarget + i - 1]
-    token.target = target
-    if token.count ~= target.free or token.scope ~= target.scope then
-      local name = targetNames[target.scope]
-      token.count, token.scope = target.free, target.scope
-      setAmount(token, T.Thousands(target.free), name.short, name.long, token.inset)
-      dirty = true
+  local index = dock.firstTarget
+  for _, target in ipairs(targets) do
+    local split = (target.tradeskillCapacity or 0) > 0
+    local tradeskillFree = split and target.tradeskillFree or 0
+    dirty = measureTarget(dock.tokens[index], target, target.free - tradeskillFree, false) or dirty
+    index = index + 1
+    if split then
+      dirty = measureTarget(dock.tokens[index], target, tradeskillFree, true) or dirty
+      index = index + 1
     end
   end
   if dirty then
@@ -258,8 +277,10 @@ function D.drawTarget(dock, target, x, y, w, h, asTile, token)
   local state, s = dock.state, dock.scale
   local scope, cells = target.scope, target.cells
   local name = targetNames[scope]
+  local tradeskill = token and token.tradeskill
+  local divided = token and (target.tradeskillCapacity or 0) > 0
   ui.SetCursorScreenPos(x, y)
-  local hit = ui.InvisibleButton(asTile and name.tileId or name.dockId, w, h)
+  local hit = ui.InvisibleButton(asTile and name.tileId or tradeskill and name.tradeId or name.dockId, w, h)
   local hover = ui.IsItemHovered()
   local held = (hover or hit) and API.inventory.Item(API.inventory.CursorSlot)
   local expands = S.get("compressEmpty") and #cells > 0
@@ -271,7 +292,7 @@ function D.drawTarget(dock, target, x, y, w, h, asTile, token)
     if hit then stacks, preferredStacks = S.stackTargets(held, target.pin, preferTradeskill)
     elseif hover then stacks = S.hasStackTarget(held, target.pin) end
   end
-  local scopeColor = scope == "shared" and C.platinum or C.accent
+  local scopeColor = tradeskill and C.gold or (scope == "shared" and C.platinum or C.accent)
   local color = held and ((stacks or preferredStacks or destination or preferred) and C.good or C.danger) or scopeColor
   if asTile or hover or (expands and state.expandedFree[scope]) then
     local alpha = (hover or state.expandedFree[scope]) and 0.16 or 0.09
@@ -294,7 +315,12 @@ function D.drawTarget(dock, target, x, y, w, h, asTile, token)
     T.Text(x + w / 2, y + (h - dock.lineH) / 2, target.freeLabel, color, T.font.small, "center")
   else
     local mid = y + h / 2
-    ui.DrawRect(x + 3 * s, mid - 3 * s, x + 9 * s, mid + 3 * s, color[1], color[2], color[3], 0.9, s, 1)
+    local marker = divided and scopeColor or color
+    if tradeskill then
+      ui.DrawRectFilled(x + 3 * s, mid - 3 * s, x + 9 * s, mid + 3 * s, marker[1], marker[2], marker[3], 1, s)
+    else
+      ui.DrawRect(x + 3 * s, mid - 3 * s, x + 9 * s, mid + 3 * s, marker[1], marker[2], marker[3], 0.9, s, 1)
+    end
     local text = token and token.label
     if not text then
       local avail = math.max(1, w - 14 * s)
@@ -302,10 +328,17 @@ function D.drawTarget(dock, target, x, y, w, h, asTile, token)
       text = extended and T.TextSize(extended, T.font.small) <= avail and extended or (name.short or "") .. amount
       text = T.Fit(text, avail, T.font.small)
     end
-    label(dock, x + 12 * s, y, text, color)
+    label(dock, x + 12 * s, y, text, marker)
   end
   if hover then
-    local message = string.format("%s\n%s / %s slots free", name.label, amount, T.Thousands(target.capacity))
+    local totalFree = divided and T.Thousands(target.free) or amount
+    local message = string.format("%s\n%s / %s slots free", name.label, totalFree, T.Thousands(target.capacity))
+    if divided then
+      local tradeFree, tradeCapacity = target.tradeskillFree, target.tradeskillCapacity
+      message = message .. string.format("\nRegular slots  %s / %s free\nTradeskill slots  %s / %s free",
+        T.Thousands(target.free - tradeFree), T.Thousands(target.capacity - tradeCapacity),
+        T.Thousands(tradeFree), T.Thousands(tradeCapacity))
+    end
     if held then
       if API.inventory.CanPlace then
         if unknown > 0 then

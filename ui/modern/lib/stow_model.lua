@@ -13,7 +13,8 @@ local cursorFrame, cursorItem = -1, nil
 local message, messageUntil = nil, 0
 local merchantHandled, wasLooting = false, false
 local noPlaces = {}
-local emptyView = {groups = {}, bags = {}, free = 0, capacity = 0, total = 0, matched = 0}
+local emptyView = {groups = {}, bags = {}, free = 0, capacity = 0, tradeskillFree = 0, tradeskillCapacity = 0,
+  total = 0, matched = 0}
 local presetNames, builtinNames = {}, {}
 for _, preset in ipairs(Rules.presets) do presetNames[preset.id] = preset end
 for _, category in ipairs(Rules.categories) do builtinNames[category[1]] = category[2] end
@@ -482,6 +483,7 @@ function M.view(scope, mode, search)
   physical[1] = loose
   local empty = {id = "empty", label = "Free Slots", cells = {}}
   local result = {groups = {}, bags = {}, free = 0, capacity = 0, matched = 0, total = 0,
+    tradeskillFree = 0, tradeskillCapacity = 0,
     mode = mode, search = search, requestedMode = requestedMode, requestedSearch = requestedSearch,
     live = scope == "inventory" or data.live and data.open}
 
@@ -513,6 +515,7 @@ function M.view(scope, mode, search)
       physical[#physical + 1] = group
       local petGear = data.petBags[top.place]
       local tradeskillBag = Rules.isTradeskillBag(top.item)
+      local tradeskillFree = 0
       if petGear and not byCategory[petGear.id] then
         local petGroup = {id = petGear.id, label = petGear.label, cells = {}}
         byCategory[petGear.id] = petGroup
@@ -521,7 +524,13 @@ function M.view(scope, mode, search)
       for sub = 0, count - 1 do
         local cell = cellAt(data, p, where, slot, sub, label, petGear)
         cell.tradeskillBag = tradeskillBag or nil
+        if tradeskillBag and cell.empty and not cell.stale then tradeskillFree = tradeskillFree + 1 end
         if live or cell.item then add(cell, group) end
+      end
+      if tradeskillBag and live and not top.stale then
+        top.tradeskillFree, top.tradeskillCapacity = tradeskillFree, count
+        result.tradeskillFree = result.tradeskillFree + tradeskillFree
+        result.tradeskillCapacity = result.tradeskillCapacity + count
       end
     elseif live or top.item then
       add(top, loose)

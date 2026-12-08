@@ -296,9 +296,14 @@ local function sectionFor(data, scope, state, scale, columns)
   local cards = collect(data, scope, state, scale, columns, freeCells, bag)
   local capacity = data.capacity or 0
   local free = data.free or 0
-  if bag then free, capacity = #freeCells, bag.item.bagSlots or 0 end
+  local tradeskillFree, tradeskillCapacity = data.tradeskillFree, data.tradeskillCapacity
+  if bag then
+    free, capacity = #freeCells, bag.item.bagSlots or 0
+    tradeskillFree, tradeskillCapacity = bag.tradeskillFree or 0, bag.tradeskillCapacity or 0
+  end
   return {scope = scope, data = data, cards = cards, pin = bag,
-    target = {scope = scope, free = free, capacity = capacity, cells = freeCells, pin = state.pinned[scope]}}
+    target = {scope = scope, free = free, capacity = capacity, cells = freeCells, pin = state.pinned[scope],
+      tradeskillFree = tradeskillFree, tradeskillCapacity = tradeskillCapacity}}
 end
 
 local function addFreeCard(section, state, showCompact, columns, scale)

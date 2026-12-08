@@ -1,6 +1,6 @@
 -- Run from the add-on checkout with Lua 5.4.
 local load = dofile
-local positions, labels, clicks = {}, {}, {}
+local positions, labels, labelColors, clicks = {}, {}, {}, {}
 local x, y, last, hit, hover, right, held, tooltip, jobScope, jobMode
 local finderQuery
 local stackTargets, stackRemainder, stackPin, merges, preferredStacks, lastMerge
@@ -11,6 +11,7 @@ local measurements, sharedCoin = 0, "34"
 local fontHeight = 12
 
 local color = setmetatable({}, {__index = function() return {1, 1, 1, 1} end})
+color.accent, color.gold = {0.4, 0.8, 1, 1}, {1, 0.8, 0.4, 1}
 local model = {
   get = function(key)
     if key == "preferTradeskillBags" then return preferTradeskillBags end
@@ -42,7 +43,7 @@ local replacements = {
   }},
   ["lib/theme.lua"] = {
     color = color, font = {small = "small"},
-    Text = function(_, _, text) labels[last] = text end,
+    Text = function(_, _, text, tint) labels[last], labelColors[last] = text, tint end,
     TextSize = function(s) measurements = measurements + 1; return #s * fontHeight / 2, fontHeight end,
     Thousands = tostring,
     Fit = function(s) return s end,
@@ -86,16 +87,17 @@ local shared = {scope = "shared", free = 2, capacity = 8, cells = {
 local options = {coins = {"platinum"}, sharedCoin = "shared"}
 local measured = dock.measure("BankWnd", "bank", options, state, 1, {personal, shared})
 
-local function draw(width)
-  positions, labels = {}, {}
-  dock.draw(measured, width)
+local function draw(width, layout)
+  positions, labels, labelColors = {}, {}, {}
+  layout = layout or measured
+  dock.draw(layout, width)
   local rightEdge = positions["##stowDock.close"]
-  assert(rightEdge.x + rightEdge.w == width - measured.padding, "close should be at the right edge")
-  assert(rightEdge.y + rightEdge.h + measured.padding == dock.height(measured, width))
-  assert(positions["##stowDock.move"].x == measured.padding, "label should be at the left edge")
+  assert(rightEdge.x + rightEdge.w == width - layout.padding, "close should be at the right edge")
+  assert(rightEdge.y + rightEdge.h + layout.padding == dock.height(layout, width))
+  assert(positions["##stowDock.move"].x == layout.padding, "label should be at the left edge")
   local ordered = {}
   for id, pos in pairs(positions) do
-    assert(pos.x >= measured.padding and pos.x + pos.w <= width - measured.padding, id .. " is outside dock")
+    assert(pos.x >= layout.padding and pos.x + pos.w <= width - layout.padding, id .. " is outside dock")
     ordered[#ordered + 1] = pos
   end
   table.sort(ordered, function(a, b) return a.y == b.y and a.x < b.x or a.y < b.y end)
@@ -286,4 +288,83 @@ for width = 54, measured.width - 1 do draw(width) end
 positions = {}
 dock.draw(carriedFinder, carriedFinder.width)
 assert(not positions["##stowDock.change"], "Change is only shown in the bank")
+
+do
+  local carriedState = {title = "Stow Bags", expandedFree = {}}
+  local settings = {}
+  local regular = {place = "i:23:1", fits = true}
+  local tradeskill = {place = "i:24:0", fits = true, tradeskillBag = true}
+  local target = {scope = "inventory", free = 5, capacity = 20, cells = {regular, tradeskill}}
+  local regularId, tradeskillId = "##stowDock.empty.inventory", "##stowDock.empty.tradeskill.inventory"
+  local layout = dock.measure("InventoryWnd", "inventory", settings, carriedState, 1, {target})
+  draw(layout.width, layout)
+  assert(labels[regularId] == "5" and not positions[tradeskillId], "unknown bag types keep the original total")
+
+  target.tradeskillFree, target.tradeskillCapacity = 2, 8
+  layout = dock.measure("InventoryWnd", "inventory", settings, carriedState, 1, {target})
+  timeToExpand, preferTradeskillBags, stackTargets = true, true, nil
+  for _, id in ipairs({regularId, tradeskillId}) do
+    hover = id
+    draw(layout.width, layout)
+    assert(labels[regularId] == "3" and labels[tradeskillId] == "T 2")
+    assert(labelColors[regularId] == color.accent and labelColors[tradeskillId] == color.gold)
+    assert(tooltip:find("5 / 20 slots free", 1, true))
+    assert(tooltip:find("Regular slots  3 / 12 free", 1, true))
+    assert(tooltip:find("Tradeskill slots  2 / 8 free", 1, true))
+  end
+
+  target.tradeskillFree = 1
+  assert(dock.measure("InventoryWnd", "inventory", settings, carriedState, 1, {target}) == layout)
+  draw(layout.width, layout)
+  assert(labels[regularId] == "4" and labels[tradeskillId] == "T 1", "both counts update when overall free space is stable")
+
+  held = {name = "Crafting Silk"}
+  for _, id in ipairs({regularId, tradeskillId}) do
+    hit, hover = id, id
+    draw(layout.width, layout)
+    assert(clicks[#clicks] == tradeskill.place, "either marker prioritizes a compatible tradeskill bag")
+    assert(labelColors[regularId] == color.accent and labelColors[tradeskillId] == color.gold)
+  end
+  preferTradeskillBags = false
+  draw(layout.width, layout)
+  assert(clicks[#clicks] == regular.place, "a marker still honors the disabled placement preference")
+
+  hit, hover, held, right = nil, tradeskillId, nil, true
+  draw(layout.width, layout)
+  assert(carriedState.expandedFree.inventory, "right-click on the new marker toggles the existing free slots")
+  right = false
+  target.free, target.tradeskillFree, target.cells = 3, 0, {regular}
+  assert(dock.measure("InventoryWnd", "inventory", settings, carriedState, 1, {target}) == layout)
+  draw(layout.width, layout)
+  assert(labels[tradeskillId] == "T 0")
+  assert(tooltip:find("Tradeskill slots  0 / 8 free", 1, true), "full bags keep their marker and show their capacity")
+  local reads = measurements
+  dock.measure("InventoryWnd", "inventory", settings, carriedState, 1, {target})
+  draw(layout.width, layout)
+  assert(measurements == reads, "stable split counts reuse the layout")
+  for width = 54, layout.width - 1 do draw(width, layout) end
+
+  hover = "##stowSlot.empty.inventory"
+  dock.drawTarget(layout, target, 0, 0, 30, 30, true)
+  assert(labels[hover] == "3" and tooltip:find("3 / 20 slots free", 1, true), "Empty Slots cards still show totals")
+end
+
+do
+  local bankState = {title = "Stow Bank", expandedFree = {}}
+  local personalTrade = {scope = "bank", free = 1, capacity = 6, tradeskillFree = 1, tradeskillCapacity = 6,
+    cells = {{place = "b:0:1", fits = true, tradeskillBag = true}}}
+  local sharedTrade = {scope = "shared", free = 1, capacity = 4, tradeskillFree = 1, tradeskillCapacity = 4,
+    cells = {{place = "s:0:1", fits = true, tradeskillBag = true}}}
+  local layout = dock.measure("BankWnd", "bank", {}, bankState, 1, {personalTrade, sharedTrade})
+  held, preferTradeskillBags = {name = "Crafting Silk"}, true
+  hit, hover = "##stowDock.empty.tradeskill.bank", "##stowDock.empty.tradeskill.bank"
+  draw(layout.width, layout)
+  assert(labels[hit] == "P T 1" and clicks[#clicks] == "b:0:1")
+  assert(tooltip:find("Personal bank", 1, true) and tooltip:find("Tradeskill slots  1 / 6 free", 1, true))
+  hit, hover = "##stowDock.empty.tradeskill.shared", "##stowDock.empty.tradeskill.shared"
+  draw(layout.width, layout)
+  assert(labels[hit] == "S T 1" and clicks[#clicks] == "s:0:1")
+  assert(tooltip:find("Shared bank", 1, true) and tooltip:find("Tradeskill slots  1 / 4 free", 1, true))
+end
+
 print("Stow dock tests passed")
