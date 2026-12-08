@@ -1,10 +1,12 @@
 local V = dofile("lib/stow_view.lua")
 local API = hs.UI
+local S = V.model
 
 local function register(name, screen, prefix)
-  local function nativeAction(child)
+  local function nativeAction(child, prefersTradeskillBags)
     return function()
       if API.windows.ChildShown(screen, child) ~= false and API.windows.ChildState(screen, child) ~= false then
+        if prefersTradeskillBags and S.placeInTradeskillBag(API.inventory.Item(API.inventory.CursorSlot)) then return end
         API.windows.ClickChild(screen, child, "left")
       end
     end
@@ -17,7 +19,7 @@ local function register(name, screen, prefix)
     caption = function() return API.windows.Text(screen, prefix .. "BankerName") end,
     extraActions = {
       { label = "Auto-Bank", run = nativeAction("AutoButton") },
-      { label = "Auto-Inventory", run = nativeAction("Hailstone_AutoInventory"),
+      { label = "Auto-Inventory", run = nativeAction("Hailstone_AutoInventory", true),
         available = function() return API.windows.ChildState(screen, "Hailstone_AutoInventory") ~= false end },
       { label = "Shroud Bank", run = nativeAction("AltStorageButton"),
         available = function() return API.windows.ChildShown(screen, "AltStorageButton") == true end },

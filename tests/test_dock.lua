@@ -3,7 +3,8 @@ local load = dofile
 local positions, labels, clicks = {}, {}, {}
 local x, y, last, hit, hover, right, held, tooltip, jobScope, jobMode
 local finderQuery
-local stackTargets, stackRemainder, stackPin, merges
+local stackTargets, stackRemainder, stackPin, merges, preferredStacks, lastMerge
+local preferTradeskillBags = false
 local timeToExpand = true
 local consumedRight = 0
 local measurements, sharedCoin = 0, "34"
@@ -11,13 +12,19 @@ local fontHeight = 12
 
 local color = setmetatable({}, {__index = function() return {1, 1, 1, 1} end})
 local model = {
-  get = function(key) return key == "compressEmpty" and timeToExpand or false end,
+  get = function(key)
+    if key == "preferTradeskillBags" then return preferTradeskillBags end
+    return key == "compressEmpty" and timeToExpand or false
+  end,
   canPlace = function(cell) return cell.fits end,
-  click = function(cell) clicks[#clicks + 1] = cell.place end,
+  click = function(cell) clicks[#clicks + 1] = cell.place; return true end,
   hasStackTarget = function() return stackTargets ~= nil end,
-  stackTargets = function(_, pin) stackPin = pin; return stackTargets end,
+  stackTargets = function(_, pin, prefer)
+    stackPin = pin
+    return stackTargets, prefer and preferredStacks or nil
+  end,
   mergeHeld = function(stacks)
-    assert(stacks == stackTargets)
+    lastMerge = stacks
     merges = merges + 1
     return stackRemainder
   end,
@@ -183,6 +190,32 @@ assert(merges == 2 and #clicks == 2, "a completed merge leaves the free slot emp
 stackRemainder = held
 dock.drawTarget(inventory, carried, 0, 0, 30, 30, true)
 assert(merges == 3 and clicks[3] == "i:24:2", "overflow uses the eligible empty slot")
+
+preferTradeskillBags = true
+held = {name = "Crafting Silk"}
+stackRemainder = held
+preferredStacks = {{place = "i:24:0"}}
+carried.cells = {
+  {place = "i:23:2", fits = true},
+  {place = "i:24:1", fits = false, tradeskillBag = true},
+  {place = "i:24:2", fits = true, tradeskillBag = true},
+}
+dock.drawTarget(inventory, carried, 0, 0, 30, 30, true)
+assert(lastMerge == preferredStacks and merges == 4 and clicks[4] == "i:24:2",
+  "the specialized stack and compatible specialized slot precede the general stack")
+assert(tooltip:match("stow in a tradeskill bag"))
+stackRemainder = nil
+dock.drawTarget(inventory, carried, 0, 0, 30, 30, true)
+assert(merges == 5 and #clicks == 4, "a complete specialized merge stops further placements")
+preferredStacks, stackRemainder = nil, held
+carried.cells[3].fits = false
+dock.drawTarget(inventory, carried, 0, 0, 30, 30, true)
+assert(lastMerge == stackTargets and merges == 6 and clicks[5] == "i:23:2",
+  "ineligible tradeskill slots fall back to the ordinary stack and slot")
+preferTradeskillBags = false
+carried.cells[3].fits = true
+dock.drawTarget(inventory, carried, 0, 0, 30, 30, true)
+assert(lastMerge == stackTargets and clicks[6] == "i:23:2", "disabling the option restores ordinary placement order")
 held = nil
 
 state.query = "Spider Silk"
@@ -196,18 +229,28 @@ dock.draw(carriedFinder, carriedFinder.width)
 assert(positions["##stowDock.altFinder"], "Alt Finder is available from carried bags too")
 
 local registered, nativeClicks, changeAvailable = {}, {}, false
+local autoInventory, autoInventoryAvailable, placedInTradeskillBag, priorityAttempts
 ui.window = function(name, render) registered[name] = render end
 hs.UI.session = {InGame = function() return true end}
 hs.UI.windows.ChildState = function(window, child)
+  if child == "Hailstone_AutoInventory" then return autoInventoryAvailable end
   assert((window == "BankWnd" or window == "BigBankWnd") and child == "ChangeButton")
   return changeAvailable
 end
+hs.UI.windows.ChildShown = function() return true end
 hs.UI.windows.ClickChild = function(window, child, button)
   nativeClicks[#nativeClicks + 1] = {window, child, button}
 end
+model.placeInTradeskillBag = function(item)
+  assert(item == held)
+  priorityAttempts = priorityAttempts + 1
+  return placedInTradeskillBag
+end
 replacements["lib/stow_view.lua"] = {
+  model = model,
   active = function() return true end,
   compact = function(window, _, _, scope, bankOptions)
+    autoInventory = bankOptions.extraActions[2]
     measured = dock.measure(window, scope, bankOptions, state, 1, {personal, shared})
     draw(measured.width)
   end,
@@ -226,6 +269,18 @@ for _, name in ipairs({"Bank", "Big Bank"}) do
   assert(tooltip:match("carried and personal bank"))
 end
 assert(#nativeClicks == 2)
+assert(autoInventory.label == "Auto-Inventory")
+held, autoInventoryAvailable, priorityAttempts = {name = "Spider Silk"}, false, 0
+autoInventory.run()
+assert(priorityAttempts == 0 and #nativeClicks == 2, "disabled Auto-Inventory leaves the cursor alone")
+autoInventoryAvailable, placedInTradeskillBag = true, true
+autoInventory.run()
+assert(priorityAttempts == 1 and #nativeClicks == 2, "a successful priority placement completes Auto-Inventory")
+placedInTradeskillBag = false
+autoInventory.run()
+assert(priorityAttempts == 2 and #nativeClicks == 3 and nativeClicks[3][2] == "Hailstone_AutoInventory",
+  "the bank dock uses native Auto-Inventory when no tradeskill bag takes the item")
+held = nil
 hit, hover = nil, nil
 for width = 54, measured.width - 1 do draw(width) end
 positions = {}

@@ -237,19 +237,21 @@ local function glyph(id, x, y, c, s)
   end
 end
 
-local function availableSlots(cells, preview)
-  local first, fallback, compatible, unknown
+local function availableSlots(cells, preview, preferTradeskill)
+  local first, fallback, preferred, compatible, unknown
   compatible, unknown = 0, 0
   for _, cell in ipairs(cells) do
     local fit = S.canPlace(cell, true)
     if fit == true then
-      first, compatible = first or cell, compatible + 1
-      if not preview then break end
+      compatible = compatible + 1
+      if preferTradeskill and cell.tradeskillBag then preferred = preferred or cell
+      else first = first or cell end
+      if not preview and (not preferTradeskill or preferred and first) then break end
     elseif fit == nil then
       fallback, unknown = fallback or cell, unknown + 1
     end
   end
-  return first or fallback, compatible, unknown
+  return first or fallback, preferred, compatible, unknown
 end
 
 function D.drawTarget(dock, target, x, y, w, h, asTile, token)
@@ -261,15 +263,16 @@ function D.drawTarget(dock, target, x, y, w, h, asTile, token)
   local hover = ui.IsItemHovered()
   local held = (hover or hit) and API.inventory.Item(API.inventory.CursorSlot)
   local expands = S.get("compressEmpty") and #cells > 0
-  local destination, compatible, unknown
-  if held then destination, compatible, unknown = availableSlots(cells, hover) end
-  local stacks
+  local preferTradeskill = held and S.get("preferTradeskillBags")
+  local destination, preferred, compatible, unknown
+  if held then destination, preferred, compatible, unknown = availableSlots(cells, hover, preferTradeskill) end
+  local stacks, preferredStacks
   if held and scope == "inventory" then
-    if hit then stacks = S.stackTargets(held, target.pin)
+    if hit then stacks, preferredStacks = S.stackTargets(held, target.pin, preferTradeskill)
     elseif hover then stacks = S.hasStackTarget(held, target.pin) end
   end
   local scopeColor = scope == "shared" and C.platinum or C.accent
-  local color = held and ((stacks or destination) and C.good or C.danger) or scopeColor
+  local color = held and ((stacks or preferredStacks or destination or preferred) and C.good or C.danger) or scopeColor
   if asTile or hover or (expands and state.expandedFree[scope]) then
     local alpha = (hover or state.expandedFree[scope]) and 0.16 or 0.09
     ui.DrawRectFilled(x, y, x + w, y + h, color[1], color[2], color[3], alpha, 3 * s)
@@ -311,7 +314,9 @@ function D.drawTarget(dock, target, x, y, w, h, asTile, token)
           message = message .. "\n" .. compatible .. " compatible slots"
         end
       end
-      if stacks then
+      if preferred or preferredStacks then
+        message = message .. "\nClick to stow in a tradeskill bag"
+      elseif stacks then
         message = message .. "\nClick to fill matching stacks"
       elseif destination then
         message = message .. "\nClick to place the held item"
@@ -327,7 +332,9 @@ function D.drawTarget(dock, target, x, y, w, h, asTile, token)
   end
   if hit then
     if held then
-      if stacks then held = S.mergeHeld(stacks, held) end
+      if preferredStacks then held = S.mergeHeld(preferredStacks, held) end
+      if held and preferred and S.canPlace(preferred) == true and S.click(preferred, "left") then return end
+      if held and stacks then held = S.mergeHeld(stacks, held) end
       if held and destination and S.canPlace(destination) ~= false then S.click(destination, "left") end
     elseif expands then
       state.expandedFree[scope] = not state.expandedFree[scope]
@@ -421,15 +428,7 @@ local function interactionMenu(dock)
     for _, action in ipairs(dock.opts.extraActions or noOptions) do
       if (not action.available or action.available()) and ui.MenuItem(action.label) then action.run() end
     end
-    if ui.MenuItem("Stow Settings") then dock.state.settingsRequested = true end
-    ui.EndPopup()
-  end
-  if dock.state.settingsRequested then
-    dock.state.settingsRequested = false
-    ui.OpenPopup("##stowDock.settings")
-  end
-  if ui.BeginPopup("##stowDock.settings") then
-    O.draw(S)
+    if ui.MenuItem("Stow Settings") then O.open() end
     ui.EndPopup()
   end
 end

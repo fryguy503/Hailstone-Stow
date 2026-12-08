@@ -15,7 +15,7 @@ Stow needs the server to allow its Lua add-on and grant UI, read, actions, and c
 - Click **Change** on the Stow Bank dock to convert carried and personal bank coin to the highest denominations. The banker exchanges each balance separately. This button requires a client with native banker exchange support.
 - **Shift+B** opens carried bags together, including tradeskill containers. **Escape** or the Stow Bags close button closes them. After closing them this way, **Shift+B** can take two presses to reopen them. Open a tradeskill container directly to use its Combine window.
 - Use the regular Inventory window for equipment, stats, Bandolier, and alternate currency. Trade, quantity, and item confirmation dialogs use Hailstone’s native interaction.
-- Use the normal item controls to pick up, place, split, inspect, use, and link items through item inspection. Click a free-slot counter while holding an item to place it. In Stow Bags, the counter and **Empty Slots** tile fill matching stacks before using a free slot. Stow Bank gives **Personal** and **Shared** their own counters and drop targets. Right-click a counter to show or hide the individual empty slots for that area.
+- Use the normal item controls to pick up, place, split, inspect, use, and link items through item inspection. Click a free-slot counter while holding an item to place it. In Stow Bags, the counter and **Empty Slots** tile can fill matching stacks as well as place items in free slots. Stow Bank gives **Personal** and **Shared** their own counters and drop targets. Right-click a counter to show or hide the individual empty slots for that area.
 - Find items by name or group. Combine terms such as `type:tradeskill -is:kept`, `bag:"Large Sack"`, `id:1002`, or `is:new`. Other flags include `is:junk`, `is:quest`, `is:lore`, `is:notrade`, and `is:usable`.
 - Middle-click or Ctrl+Alt+right-click an item and choose **Category** to assign every copy to a group in **Category cards**. Choose **Automatic** to restore the default grouping. The same item menu lets you mark it **Keep**, mark it for sale, or lock its current slot for item jobs. A display group change leaves the item in its current slot.
 - The **Restack** icon fills matching stacks in carried bags or the personal bank, depending on which dock you use. **Sort items** physically orders items through Hailstone’s native item job. Assign a filter to a physical bag and use **Tidy into filtered bags** to move matching items into its compatible free slots. Shared bank items can be moved manually.
@@ -32,6 +32,10 @@ Other Hailstone windows using the same local player-data folder contribute live 
 
 ## Settings
 
+Open `/stow` or choose **Stow Settings** from a Stow dock or the plugin menu. The settings window follows your Modern palette and groups controls under **Views**, **Appearance**, **Categories**, and **Item handling**.
+
+Under **Item handling**, **Prefer tradeskill bags** is on by default. Stow’s **Auto-Inventory** and free-slot drop targets try compatible tradeskill storage bags first and fall back to regular placement when needed. In Bags, this means filling matching stacks in tradeskill bags and trying their free slots before using general storage. Sort and Tidy treat unassigned tradeskill storage bags as filtered for materials. This setting is saved per character.
+
 Choose **Everyday**, **Adventurer**, **Tradeskiller**, **Compact**, or **Per Bag** as a starting point. Adjust item size, columns, sorting, bank color, free-space compression, window locking, and visible categories. Save your display settings as a named preset. You can create, rename, reorder, disable, and delete custom groups per character.
 
 Under **Appearance**, choose **Auto**, **Up**, or **Down** for **Cards grow**. Auto chooses the side with more space based on where you place the dock. With **Combine empty slots** enabled, turn on **Show Empty Slots cards** to add a single counted drop tile before each area’s item groups.
@@ -44,13 +48,13 @@ Auto-sell and Tidy after loot are opt-in. Auto-sell uses items you explicitly ma
 
 ## Client compatibility
 
-Stow’s core views and item actions require Hailstone 0.7.1-beta or later. Automatic Quest Items grouping, special bag labels, and pre-drop compatibility checks require a client exposing `questItem`, `bagType`, `bagSize`, and `inventory.CanPlace`. With older clients, you can still assign quest items manually and select real empty slots. The native game rules apply to every placement.
+Stow’s core views and item actions require Hailstone 0.7.1-beta or later. Automatic Quest Items grouping, special bag labels, and pre-drop compatibility checks require a client exposing `questItem`, `bagType`, `bagSize`, and `inventory.CanPlace`. Tradeskill bag priority uses the bag type and the native fit check for free slots. With older clients, you can still assign quest items manually and select real empty slots. The native game rules apply to every placement.
 
 Stow supports both the older `Bag1`–`Bag36` windows and newer slot-based windows for carried, personal-bank, and shared-bank bags.
 
 ## Build and test
 
-With a Hailstone client checkout beside this repository, run `python tools/package.py` to regenerate the manifest and platform-independent ZIP. To stage elsewhere, pass `--out dist`. With Lua 5.4, run `lua tests/test_model.lua`, `lua tests/test_cards.lua`, `lua tests/test_dock.lua`, and `lua tests/test_alt_finder.lua` from the repository root.
+With a Hailstone client checkout beside this repository, run `python tools/package.py` to regenerate the manifest and platform-independent ZIP. To stage elsewhere, pass `--out dist`. With Lua 5.4, run `lua tests/test_model.lua`, `lua tests/test_cards.lua`, `lua tests/test_dock.lua`, `lua tests/test_options.lua`, and `lua tests/test_alt_finder.lua` from the repository root.
 
 The ImGui host smoke test in `tests/host_smoke.inc` can be included at the end of Hailstone’s `tests/inventory_manager_ui_test.cpp` when building the client’s test suite. It uses a mock server and the real Hailstone UI host.
 

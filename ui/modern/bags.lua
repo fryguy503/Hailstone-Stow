@@ -15,7 +15,10 @@ local combinedOptions = {
       available = function() return API.windows.ChildState(INVENTORY, "Hailstone_AutoInventory") == true end,
       run = function()
         if API.windows.ChildState(INVENTORY, "Hailstone_AutoInventory") == true then
-          API.windows.ClickChild(INVENTORY, "Hailstone_AutoInventory", "left")
+          local held = API.inventory.Item(API.inventory.CursorSlot)
+          if not S.placeInTradeskillBag(held) then
+            API.windows.ClickChild(INVENTORY, "Hailstone_AutoInventory", "left")
+          end
         end
       end },
   },

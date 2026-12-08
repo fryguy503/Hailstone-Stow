@@ -270,6 +270,17 @@ end
         REQUIRE(run("return tostring(S.click({empty=true, where='carried', slot=24, sub=31, place='i:24:31'}, 'left'))") ==
             "true");
         CHECK(id_at(conn, 24, 31) == material.id);
+        conn.click_slot(at(24, 31), false, false);
+        REQUIRE(id_at(conn, net::kSlotCursor) == material.id);
+        const bool preferred_placement = bag_metadata && can_place;
+        CHECK(run("return tostring(S.placeInTradeskillBag(hs.UI.inventory.Item(hs.UI.inventory.CursorSlot)))") ==
+            (preferred_placement ? "true" : "false"));
+        if (preferred_placement) {
+            CHECK(id_at(conn, 24, 0) == material.id);
+            conn.click_slot(at(24, 0), false, false);
+        }
+        conn.click_slot(at(24, 31), false, false);
+        REQUIRE(id_at(conn, 24, 31) == material.id);
 
         REQUIRE(run(R"lua(
 assert(S.view("inventory", "grouped", "is:new").matched > 0)
@@ -529,6 +540,8 @@ TEST_CASE("Stow add-on: the carried free-slot control fills stacks before using 
     unsigned remaining = 0;
     bool incompatible = false;
     bool compact_tile = false;
+    bool tradeskill = false;
+    bool preference_disabled = false;
     SUBCASE("the dock button merges a single item into a carried bag stack") {}
     SUBCASE("the compact Empty Slots tile fills multiple stacks and stows the remainder") {
         held_count = 5;
@@ -542,12 +555,24 @@ TEST_CASE("Stow add-on: the carried free-slot control fills stacks before using 
         remaining = 99;
         incompatible = true;
     }
+    SUBCASE("a tradeskill bag is preferred to an ordinary stack") {
+        tradeskill = true;
+        held_count = 5;
+        remaining = 4;
+    }
+    SUBCASE("the tradeskill bag preference can be disabled") {
+        tradeskill = true;
+        preference_disabled = true;
+        held_count = 5;
+        remaining = 4;
+    }
 
     const auto stack = [&](std::int16_t slot, unsigned count, std::uint32_t instance) {
         auto item = make_item(item_id, "Peridot", slot, count);
         item.max_stack = 99;
         item.instance_id = instance;
         item.serial = std::to_string(instance);
+        if (tradeskill) item.tradeskills = 1;
         if (incompatible) item.no_drop = 0; // Match the Lua-visible tradeability of the attuned stack.
         return item;
     };
@@ -560,7 +585,12 @@ TEST_CASE("Stow add-on: the carried free-slot control fills stacks before using 
     MockConfig config = MockConfig::standard();
     auto& inventory = config.characters[0].inventory;
     inventory.push_back(bag);
-    inventory.push_back(bag_item(6003, "Travel Pouch", 26));
+    auto travel = bag_item(6003, "Travel Pouch", 26);
+    if (tradeskill) {
+        travel.bag_type = 58;
+        travel.bag_size = 4;
+    }
+    inventory.push_back(travel);
     inventory.push_back(stack(27, held_count, 60022));
     Rig rig(std::move(config), quick_options());
     REQUIRE(rig.to_zone());
@@ -569,10 +599,13 @@ TEST_CASE("Stow add-on: the carried free-slot control fills stacks before using 
 
     ScratchDir scratch("stow_cursor_stack_drop");
     const auto settings = scratch.path() / "settings.txt";
-    std::ofstream(settings)
-        << "plugin.script:stow.stow.stow-test%7Cgennro.option.dockGrowth=up\n"
-        << "plugin.script:stow.stow.stow-test%7Cgennro.option.emptySlotsCard=" << compact_tile << '\n'
-        << "plugin.script:stow.stow.compact.anchor.allBags=180,440\n";
+    {
+        std::ofstream file(settings);
+        file << "plugin.script:stow.stow.stow-test%7Cgennro.option.dockGrowth=up\n"
+             << "plugin.script:stow.stow.stow-test%7Cgennro.option.emptySlotsCard=" << compact_tile << '\n'
+             << "plugin.script:stow.stow.compact.anchor.allBags=180,440\n";
+        if (preference_disabled) file << "plugin.script:stow.stow.stow-test%7Cgennro.option.preferTradeskillBags=0\n";
+    }
     const std::unique_ptr<ImGuiContext, decltype(&ImGui::DestroyContext)> imgui(ImGui::CreateContext(),
                                                                              ImGui::DestroyContext);
     auto& io = ImGui::GetIO();
@@ -614,6 +647,9 @@ TEST_CASE("Stow add-on: the carried free-slot control fills stacks before using 
     REQUIRE(conn.inventory().at(at(24, 0)) != nullptr);
     CHECK((conn.inventory().at(at(24, 0))->attuned != 0) == incompatible);
     const auto free_before = free_slots();
+    const bool should_prefer = tradeskill && !preference_disabled && lua.run_for_test("script:stow",
+        "return tostring(hs.UI.inventory.Item(26).bagType == 58 "
+        "and type(hs.UI.inventory.CanPlace) == 'function')") == "true";
     for (int i = 0; i < 3; ++i) render();
     auto* window = ImGui::FindWindowByName("Stow Bags###stow.allBags");
     REQUIRE(window != nullptr);
@@ -641,7 +677,7 @@ TEST_CASE("Stow add-on: the carried free-slot control fills stacks before using 
     const auto* first_after = conn.inventory().at(at(24, 0));
     REQUIRE(first_after != nullptr);
     CHECK(first_after->id == item_id);
-    CHECK(first_after->stack_count == first_expected);
+    CHECK(first_after->stack_count == (should_prefer ? 98u : first_expected));
     CHECK((first_after->attuned != 0) == incompatible);
     CHECK(first_after->instance_id == first.instance_id);
     if (second_count) {
@@ -649,6 +685,14 @@ TEST_CASE("Stow add-on: the carried free-slot control fills stacks before using 
         REQUIRE(second_after != nullptr);
         CHECK(second_after->id == item_id);
         CHECK(second_after->stack_count == 99u);
+    }
+    if (should_prefer) {
+        const auto* preferred_after = conn.inventory().at(at(26, 0));
+        REQUIRE(preferred_after != nullptr);
+        CHECK(preferred_after->id == item_id);
+        CHECK(preferred_after->stack_count == held_count);
+    } else if (tradeskill) {
+        CHECK(id_at(conn, 26, 0) == 0u);
     }
     CHECK(free_slots() == free_before - (remaining != 0));
     const auto unattuned_total = held_count + (incompatible ? 0u : first.stack_count) + second_count;

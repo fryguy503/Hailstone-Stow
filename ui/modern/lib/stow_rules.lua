@@ -30,6 +30,10 @@ M.bagFilters = {
   {id = "weapons", label = "Weapons"}, {id = "armor", label = "Armor"}, {id = "augment", label = "Augments"},
 }
 
+function M.isTradeskillBag(item)
+  return item and item.bagType == 58 and (item.bagSlots or 0) > 0
+end
+
 M.defaults = {
   enabled = true, replaceBank = true, replaceBags = true,
   inventoryMode = "grouped", bankMode = "grouped", columns = 10, size = 31,
@@ -37,7 +41,7 @@ M.defaults = {
   dockGrowth = "auto", emptySlotsCard = false,
   qualityColors = true, searchDim = true, bankFiltering = true, bankTheme = "default",
   visualSort = "name", bankSort = "name", newItems = true, customFirst = true,
-  autoSell = false, tidyAfterLoot = false,
+  autoSell = false, tidyAfterLoot = false, preferTradeskillBags = true,
 }
 
 local modes = {grouped = true, combined = true, bags = true}

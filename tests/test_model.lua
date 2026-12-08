@@ -468,6 +468,76 @@ local function testStackTargets()
   eq(S.hasStackTarget(host.cursor), false, "hover observes the merchant restriction")
 end
 
+local function testTradeskillBags()
+  local S, host = fixture()
+  local function silk(count)
+    return item(310, "Spider Silk", "tradeskill", {count = count, stackSize = 100, stackable = true, tradeskill = true})
+  end
+  local function heldSilk(count)
+    local held = silk(count)
+    held.tradeskill = nil
+    return held
+  end
+  local stack = silk(98)
+  host.cursor, host.capacity = heldSilk(6), 8
+  host.rows = {
+    row("i:23", "carried", 23, -1, item(90, "Field Pack", "", {bagSlots = 4})),
+    row("i:23:0", "carried", 23, 0, silk(10)),
+    row("i:24", "carried", 24, -1, item(91, "Crafting Satchel", "", {bagSlots = 2, bagType = 58})),
+    row("i:24:0", "carried", 24, 0, stack),
+    row("i:25", "carried", 25, -1, item(92, "Portable Forge", "", {bagSlots = 2, bagType = 10})),
+    row("b:0", "bank", 0, -1, item(93, "Bank Satchel", "", {bagSlots = 2, bagType = 58})),
+  }
+  eq(S.get("preferTradeskillBags"), true, "tradeskill bag priority starts enabled")
+  local view = S.view("inventory", "bags")
+  eq(cell(view, "i:24:1").tradeskillBag, true, "specialized storage marks its slots as preferred")
+  eq(cell(view, "i:25:0").tradeskillBag, nil, "a combine container is ordinary storage for priority")
+  local regular, specialized = S.stackTargets(host.cursor, nil, true)
+  eq(regular[1].place, "i:23:0", "general stack remains a fallback")
+  eq(specialized[1].place, "i:24:0", "specialized stack gets priority")
+  local _, pinned = S.stackTargets(host.cursor, "i:23", true)
+  eq(pinned, nil, "stack priority respects the pinned bag")
+
+  local inventory = hs.UI.inventory
+  local clickSlot = inventory.ClickSlot
+  inventory.Item = function(slot, sub)
+    if slot == inventory.CursorSlot then return host.cursor end
+    if slot == 24 and sub == 0 then return silk(stack.count) end
+  end
+  inventory.ClickSlot = function(slot, sub, button, outside)
+    if slot == 24 and sub == 0 then
+      stack.count, host.cursor = 100, heldSilk(4)
+    end
+    return clickSlot(slot, sub, button, outside)
+  end
+  eq(S.placeInTradeskillBag(host.cursor), true, "Auto-Inventory gives the specialized bag the held stack")
+  eq(host.calls[1][2], 24, "partial merge targets the specialized bag")
+  eq(host.calls[1][3], 0, "partial merge fills the existing stack")
+  eq(host.calls[2][2], 24, "the remainder goes into the same specialized bag")
+  eq(host.calls[2][3], 1, "the remainder uses the first empty compatible slot")
+  inventory.CanPlace = function() return false end
+  eq(S.placeInTradeskillBag(host.cursor), false, "ineligible slots fall back to native Auto-Inventory")
+  eq(S.placeInTradeskillBag(nil), false, "no cursor item falls back to the native action")
+
+  local function filters(scope, mode)
+    assert(S.run(scope, mode))
+    return host.calls[#host.calls][4].filters
+  end
+  eq(filters("inventory", "tidy")["i:24"], "tradeskill", "tidy automatically recognizes specialized bags")
+  eq(filters("inventory", "sort")["i:25"], nil, "combine containers have no implicit sort filter")
+  eq(filters("bank", "sort")["b:0"], "tradeskill", "sort also recognizes specialized bank bags")
+  eq(S.bagFilter(view.bags[2]), nil, "default routing does not overwrite the saved bag filter")
+  S.setBagFilter(view.bags[1], "food")
+  S.setBagFilter(view.bags[2], "armor")
+  eq(filters("inventory", "tidy")["i:24"], "armor", "explicit bag filter takes precedence")
+  S.set("preferTradeskillBags", false)
+  S.endSession()
+  eq(S.get("preferTradeskillBags"), false, "disabled preference persists across sessions")
+  eq(S.placeInTradeskillBag(host.cursor), false, "disabled preference falls back to native Auto-Inventory")
+  eq(filters("bank", "sort")["b:0"], nil, "disabled preference omits implicit job filters")
+  eq(filters("inventory", "sort")["i:23"], "food", "disabled preference preserves explicit filters")
+end
+
 testGroupingAndSnapshots()
 testLayoutsAndSearch()
 testProfilesAndPresets()
@@ -475,4 +545,5 @@ testActionGuardsAndJunk()
 testOrganizeAction()
 testSyncrosatchels()
 testStackTargets()
+testTradeskillBags()
 print("Stow model tests passed")

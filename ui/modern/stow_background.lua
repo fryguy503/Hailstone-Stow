@@ -6,7 +6,7 @@ local updateIndex = API.inventory.UpdateAltFinder
 local wallTime = os and os.time
 local lastIndexSecond
 local takeRequests, takeSettingsRequest, takeFinderRequest
-local settingsOpen, lastPoll = false, -math.huge
+local lastPoll = -math.huge
 
 local function pollRequests()
   if not takeRequests and not takeSettingsRequest and not takeFinderRequest then
@@ -25,7 +25,7 @@ local function pollRequests()
     settings = takeSettingsRequest and takeSettingsRequest()
     query = takeFinderRequest and takeFinderRequest()
   end
-  if settings then settingsOpen = true end
+  if settings then Options.open() end
   if query then Finder.open(query ~= "" and query or nil) end
 end
 
@@ -33,7 +33,8 @@ ui.window("Stow Maintenance", function()
   if not API.session.InGame() then
     lastIndexSecond = nil
     if lastPoll ~= -math.huge then
-      settingsOpen, lastPoll = false, -math.huge
+      lastPoll = -math.huge
+      Options.close()
       Stow.endSession()
     end
     Finder.frame(false)
@@ -54,10 +55,5 @@ ui.window("Stow Maintenance", function()
     pollRequests()
   end
   Finder.frame(true)
-  if not settingsOpen then return end
-  ui.SetNextWindowSize(525, 460, ui.Cond.FirstUseEver)
-  local visible, open = ui.Begin("Stow Settings###stow.settings", true)
-  if visible then Options.draw(Stow) end
-  ui.End()
-  settingsOpen = open
+  Options.frame(Stow)
 end)

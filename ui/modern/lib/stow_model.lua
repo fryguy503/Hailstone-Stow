@@ -512,6 +512,7 @@ function M.view(scope, mode, search)
       local group = {id = top.place, label = label, cells = {}, bag = top}
       physical[#physical + 1] = group
       local petGear = data.petBags[top.place]
+      local tradeskillBag = Rules.isTradeskillBag(top.item)
       if petGear and not byCategory[petGear.id] then
         local petGroup = {id = petGear.id, label = petGear.label, cells = {}}
         byCategory[petGear.id] = petGroup
@@ -519,6 +520,7 @@ function M.view(scope, mode, search)
       end
       for sub = 0, count - 1 do
         local cell = cellAt(data, p, where, slot, sub, label, petGear)
+        cell.tradeskillBag = tradeskillBag or nil
         if live or cell.item then add(cell, group) end
       end
     elseif live or top.item then
@@ -572,25 +574,32 @@ local function hasStackRoom(held, item)
     and not (held.sellable and item.attuned)
 end
 
-local function matchingStacks(held, pin, firstOnly)
+local function matchingStacks(held, pin, firstOnly, preferTradeskill)
   if not held.stackable or Windows.Shown("MerchantWnd") then return nil end
   local data = inventorySnapshot(current())
   if not data then return nil end
-  local stacks
+  local stacks, preferred
   local prefix = pin and (pin .. ":")
   for _, row in ipairs(data.rows) do
     if row.where == "carried" and row.slot <= data.lastGeneralSlot and hasStackRoom(held, row.item)
         and (not prefix or row.place:find(prefix, 1, true) == 1) then
       if firstOnly then return true end
-      stacks = stacks or {}
-      stacks[#stacks + 1] = row
+      local parent = preferTradeskill and row.item.tradeskill and row.sub >= 0
+        and data.places[Rules.place(row.where, row.slot)]
+      if parent and Rules.isTradeskillBag(parent.item) then
+        preferred = preferred or {}
+        preferred[#preferred + 1] = row
+      else
+        stacks = stacks or {}
+        stacks[#stacks + 1] = row
+      end
     end
   end
-  return stacks
+  return stacks, preferred
 end
 
-function M.stackTargets(held, pin)
-  return matchingStacks(held, pin, false)
+function M.stackTargets(held, pin, preferTradeskill)
+  return matchingStacks(held, pin, false, preferTradeskill)
 end
 
 function M.hasStackTarget(held, pin)
@@ -626,6 +635,29 @@ function M.mergeHeld(stacks, held)
     end
   end
   return held
+end
+
+-- Return false when native Auto-Inventory can safely handle the cursor remainder.
+function M.placeInTradeskillBag(held)
+  if not held or not M.get("preferTradeskillBags") or not M.actions() then return false end
+  local _, preferred = M.stackTargets(held, nil, true)
+  if preferred and not M.mergeHeld(preferred, held) then return true end
+  if not Inventory.CanPlace then return false end
+  local data = inventorySnapshot(current())
+  if not data then return false end
+  for slot = Inventory.FirstBagSlot, data.lastGeneralSlot do
+    local top = data.places[Rules.place("carried", slot)]
+    if top and Rules.isTradeskillBag(top.item) then
+      for sub = 0, top.item.bagSlots - 1 do
+        local place = Rules.place("carried", slot, sub)
+        -- The cursor record lacks the tradeskill flag, so use the host's item and fit checks.
+        if not data.places[place] and Inventory.CanPlace(place) == true then
+          return M.click({where = "carried", slot = slot, sub = sub}, "left")
+        end
+      end
+    end
+  end
+  return false
 end
 
 function M.setKept(cell, on)
@@ -683,7 +715,20 @@ function M.run(scope, mode, bagWindow)
   for place in pairs(data.petBags) do lock(place) end
   local locked = {}
   for place in pairs(lockedPlaces) do locked[#locked + 1] = place end
-  local err = Inventory.SortItems(bagWindow or scope, mode, {filters = p.filters, locked = locked})
+  local filters = p.filters
+  if p.config.preferTradeskillBags and (mode == "sort" or mode == "tidy") then
+    local where = scope == "inventory" and "carried" or "bank"
+    for _, row in ipairs(data.rows) do
+      if row.where == where and row.sub < 0 and not filters[row.place] and Rules.isTradeskillBag(row.item) then
+        if filters == p.filters then
+          filters = {}
+          for place, category in pairs(p.filters) do filters[place] = category end
+        end
+        filters[row.place] = "tradeskill"
+      end
+    end
+  end
+  local err = Inventory.SortItems(bagWindow or scope, mode, {filters = filters, locked = locked})
   if err then
     M.info(err)
   elseif scope == "bank" and mode == "stack" and not bagWindow then
